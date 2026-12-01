@@ -1,8 +1,9 @@
 #!/bin/sh
 # sweep - reclaim disk space from caches, logs and build artifacts
 #
-#   sweep                       report only (default, deletes nothing)
-#   sweep --apply               delete what the report listed
+#   sweep                       scan, then pick what to delete (in a terminal)
+#   sweep --dry-run             report only, deletes nothing (default when piped)
+#   sweep --apply               delete everything the scan lists, no questions
 #   sweep --older-than 30       only touch paths untouched for N days (default 14)
 #   sweep --root ~/code         add a project root to scan (repeatable)
 #   sweep --all                 include recent artifacts, but not worktrees
@@ -11,21 +12,26 @@
 #   sweep --downloads           include old installers from ~/Downloads
 #   sweep --containers          also scan sandboxed app caches (slow)
 #
+# In a terminal the scan ends in a checklist: arrows move, space toggles, a
+# toggles all, enter asks y/N before anything goes. Commands listed under
+# "run these yourself" start unselected and run as shown when picked.
+#
 # Worktrees under ~/.t3, ~/.herdr, ~/.claude, ~/.codex and
-# ~/.local/share/opencode are scanned too. --apply removes clean ones whose
-# commits are on a branch. On GitHub the latest commit must be a PR head: merged
-# or closed goes now, ready for review after --older-than days, drafts stay.
-# Everything else it deletes regenerates: app and toolchain caches, logs, temporary
-# files, Trash and build output. Build output keeps the age cutoff unless
-# --builds is passed, so run that when no build is in progress. Source, config,
-# credentials, backups and system images are never touched. The report-only
-# section lists those with the command to remove them yourself.
+# ~/.local/share/opencode are scanned too. Clean ones whose commits are on a
+# branch can go. On GitHub the latest commit must be a PR head: merged or
+# closed goes now, ready for review after --older-than days, drafts stay.
+# Everything else it deletes regenerates: app and toolchain caches, NDKs no
+# project pins, logs, temporary files, Trash and build output. Build output
+# keeps the age cutoff unless --builds is passed, so run that when no build is
+# in progress. Source, config, credentials, backups and system images are never
+# touched. The report-only section lists those with the command to remove them
+# yourself.
 
 set -u
 
 DAYS=14
 WT_DAYS=14
-APPLY=0
+MODE=auto
 ALL=0
 BUILDS=0
 BUILD_CACHE=0
@@ -33,21 +39,25 @@ BC_DAYS=0
 DOWNLOAD_CLEAN=0
 CONTAINERS=0
 ROOTS="$HOME/Documents/bandlab $HOME/Documents/oss $HOME/AndroidStudioProjects"
-MARKER=$(mktemp -t sweep) || exit 1
-WT_MARKER=$(mktemp -t sweep-wt) || exit 1
-WORKTREE_LIST=$(mktemp -t sweep-worktrees) || exit 1
-WT_ROWS=$(mktemp -t sweep-wt-rows) || exit 1
-WT_REMOVE=$(mktemp -t sweep-wt-remove) || exit 1
-WT_KEPT=$(mktemp -t sweep-wt-kept) || exit 1
-WT_SIZES=$(mktemp -t sweep-wt-sizes) || exit 1
+TAB=$(printf '\t')
+TMP=$(mktemp -d -t sweep) || exit 1
+trap 'rm -rf "$TMP"' EXIT
+MARKER="$TMP/marker"
+WT_MARKER="$TMP/wt-marker"
 BUILD_MARKER="$MARKER"
-LOG=$(mktemp -t sweep-log) || exit 1
-trap 'rm -f "$MARKER" "$WT_MARKER" "$BUILD_MARKER" "$WORKTREE_LIST" "$WT_ROWS" "$WT_REMOVE" "$WT_KEPT" "$WT_SIZES" "$LOG"' EXIT
+BC_MARKER="$MARKER"
+WORKTREE_LIST="$TMP/worktrees"
+WT_ROWS="$TMP/wt-rows"
+WT_KEPT="$TMP/wt-kept"
+WT_SIZES="$TMP/wt-sizes"
+PLAN="$TMP/plan"     # removable items: size, section, label, reason, action, args
+BUF="$TMP/section"   # rows of the section being scanned: kind, size, label, reason
+: > "$PLAN"; : > "$BUF"
 
 while [ $# -gt 0 ]; do
     case "$1" in
-        --apply) APPLY=1 ;;
-        --dry-run) APPLY=0 ;;
+        --apply) MODE=apply ;;
+        --dry-run) MODE=dry ;;
         --all) ALL=1; DAYS=0 ;;
         --builds) BUILDS=1 ;;
         --build-cache) BUILD_CACHE=1; BC_DAYS=0 ;;
@@ -58,7 +68,7 @@ while [ $# -gt 0 ]; do
         --older-than=*) DAYS=${1#*=}; WT_DAYS=$DAYS ;;
         --root) shift; ROOTS="$ROOTS ${1:-}" ;;
         --root=*) ROOTS="$ROOTS ${1#*=}" ;;
-        -h|--help) sed -n '2,22p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        -h|--help) sed -n '2,28p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
         *) echo "unknown option: $1 (try --help)" >&2; exit 1 ;;
     esac
     shift
@@ -67,11 +77,17 @@ done
 case "$DAYS" in
     ''|*[!0-9]*) echo "--older-than needs a number" >&2; exit 1 ;;
 esac
+if [ "$MODE" = auto ]; then
+    if [ -t 0 ] && [ -t 1 ]; then MODE=pick; else MODE=dry; fi
+fi
 
-if [ -t 1 ]; then
-    BOLD=$(printf '\033[1m'); OFF=$(printf '\033[0m')
+if [ -t 1 ] && [ -z "${NO_COLOR:-}" ]; then
+    BOLD=$(printf '\033[1m'); DIM=$(printf '\033[2m'); OFF=$(printf '\033[0m')
+    YEL=$(printf '\033[33m'); GRN=$(printf '\033[32m'); CYN=$(printf '\033[36m'); RED=$(printf '\033[31m')
+    COLS=$(tput cols 2>/dev/null || echo 100)
 else
-    BOLD=''; OFF=''
+    BOLD=''; DIM=''; OFF=''; YEL=''; GRN=''; CYN=''; RED=''
+    COLS=120
 fi
 
 # marker at midnight N days ago; anything newer counts as "recent"
@@ -85,7 +101,7 @@ set_marker "$DAYS" "$MARKER"
 set_marker "$WT_DAYS" "$WT_MARKER"
 [ "$ALL" = 1 ] && touch "$MARKER"
 if [ "$BUILDS" = 1 ]; then
-    BUILD_MARKER=$(mktemp -t sweep-builds) || exit 1
+    BUILD_MARKER="$TMP/build-marker"
     touch "$BUILD_MARKER"
 fi
 # the build cache follows --builds, or --build-cache[=N]. Gradle touches an
@@ -95,17 +111,103 @@ if [ "$BUILD_CACHE" = 1 ] && [ "$BUILDS" = 0 ]; then
     case "$BC_DAYS" in
         ''|*[!0-9]*) echo "--build-cache= needs a number of days" >&2; exit 1 ;;
     esac
-    BC_MARKER=$(mktemp -t sweep-bc) || exit 1
+    BC_MARKER="$TMP/bc-marker"
     if [ "$BC_DAYS" = 0 ]; then touch "$BC_MARKER"; else set_marker "$BC_DAYS" "$BC_MARKER"; fi
-    trap 'rm -f "$MARKER" "$WT_MARKER" "$BUILD_MARKER" "$BC_MARKER" "$WORKTREE_LIST" "$WT_ROWS" "$WT_REMOVE" "$WT_KEPT" "$WT_SIZES" "$LOG"' EXIT
 fi
 
 HOME_REAL=$(cd -P "$HOME" >/dev/null 2>&1 && pwd -P)
+ANDROID_SDK=${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$HOME/Library/Android/sdk}}
 
-human() { du -h -d 0 "$1" 2>/dev/null | cut -f1; }
 kb() { du -sk "$1" 2>/dev/null | cut -f1; }
 fmt_kb() { awk -v k="$1" 'BEGIN { if (k >= 1048576) printf "%.1fG", k/1048576; else if (k >= 1024) printf "%.0fM", k/1024; else printf "%dK", k }'; }
-note() { printf '  %6s  %s\n' "" "$1"; }
+
+# --- Output ------------------------------------------------------------------
+# Rows are buffered per section, so the header can carry the section total and
+# columns line up. While a section scans, stderr shows what is being scanned.
+
+CUR=""
+
+progress() { [ -t 2 ] && printf '\r\033[K%s  scanning %s...%s' "$DIM" "$1" "$OFF" >&2; return 0; }
+progress_done() { [ -t 2 ] && printf '\r\033[K' >&2; return 0; }
+
+# row KIND SIZE_KB LABEL REASON. KIND: del (can go), keep, cmd (run it
+# yourself, REASON is the command) or note (no size)
+row() { printf '%s\t%s\t%s\t%s\n' "$1" "${2:-0}" "$3" "${4:-}" >> "$BUF"; }
+keep() { row keep "$1" "$2" "$3"; }
+note() { row note 0 "$1" "${2:-}"; }
+
+# plan SIZE_KB LABEL REASON ACTION ARG... -> a removable item
+plan() {
+    row del "${1:-0}" "$2" "$3"
+    plan_entry "$@"
+}
+
+# cmd SIZE_KB LABEL COMMAND -> a command to run yourself, offered in the
+# picker but never run by --apply
+cmd() {
+    row cmd "$1" "$2" "$3"
+    plan_entry "$1" "$2" "" run "$3"
+}
+
+plan_entry() {
+    # read with IFS=tab merges empty fields, so the reason is never empty
+    size=${1:-0}; label=$2; reason=${3:- }; shift 3
+    {
+        printf '%s\t%s\t%s\t%s' "$size" "$CUR" "$label" "$reason"
+        for a in "$@"; do printf '\t%s' "$a"; done
+        printf '\n'
+    } >> "$PLAN"
+}
+
+# render ROWS -> aligned rows; long labels are cut from the left
+render() {
+    awk -F'\t' -v cols="$COLS" -v dim="$DIM" -v off="$OFF" -v yel="$YEL" -v cyn="$CYN" '
+        function fmt(k) {
+            if (k <= 0) return ""
+            if (k >= 1048576) return sprintf("%.1fG", k / 1048576)
+            if (k >= 1024) return sprintf("%.0fM", k / 1024)
+            return sprintf("%dK", k)
+        }
+        { kind[NR] = $1; size[NR] = $2; label[NR] = $3; reason[NR] = $4
+          if ($1 != "note" && length($3) > w) w = length($3) }
+        END {
+            max = cols - 40; if (max < 24) max = 24; if (w > max) w = max
+            pad = "%-" w "s"
+            for (i = 1; i <= NR; i++) {
+                l = label[i]
+                if (kind[i] == "note") {
+                    printf "  %6s  %s%s%s%s\n", "", dim, l, (reason[i] != "" ? "  " reason[i] : ""), off
+                    continue
+                }
+                if (length(l) > w) l = "..." substr(l, length(l) - w + 4)
+                s = fmt(size[i]); r = reason[i]
+                if (kind[i] == "del")
+                    printf "  %s%6s%s  " pad "  %s%s%s\n", (size[i] >= 1048576 ? yel : ""), s, off, l, dim, r, off
+                else if (kind[i] == "keep")
+                    printf "  %s%6s  " pad "  kept%s%s\n", dim, s, l, (r != "" ? ", " r : ""), off
+                else
+                    printf "  %s%6s%s  " pad "  %s$ %s%s\n", dim, s, off, l, cyn, r, off
+            }
+        }' "$1"
+}
+
+# section NAME -> print the section scanned so far, then start NAME
+section() {
+    progress_done
+    if [ -n "$CUR" ] && [ -s "$BUF" ]; then
+        total=$(awk -F'\t' -v s="$CUR" '$2 == s && $5 != "run" { t += $1 } END { print t + 0 }' "$PLAN")
+        printf '\n%s%s%s' "$BOLD" "$CUR" "$OFF"
+        [ "$total" -gt 0 ] && printf '  %s%s%s' "$GRN" "$(fmt_kb "$total")" "$OFF"
+        printf '\n'
+        render "$BUF"
+    fi
+    : > "$BUF"
+    CUR=$1
+    [ -n "$CUR" ] && progress "$CUR"
+    return 0
+}
+
+# --- Checks ------------------------------------------------------------------
 
 # stale DIR -> true when nothing inside is newer than the marker
 stale() {
@@ -131,39 +233,28 @@ stale_worktree() {
     return 0
 }
 
-# report DIR LABEL -> record size, print a row, delete it when applying
+# report PATH LABEL [REASON] -> plan removing PATH when it holds 1M or more
 report() {
     [ -e "$1" ] || return 0
     size=$(kb "$1")
     [ "${size:-0}" -ge 1024 ] || return 0
-    printf '%s\t%s\n' "$size" "$1" >> "$LOG"
-    printf '  %6s  %s\n' "$(fmt_kb "$size")" "$2"
-    [ "$APPLY" = 1 ] && rm -rf "$1"
-    return 0
+    plan "$size" "$2" "${3:-}" rm "$1"
 }
 
-# report_any PATH LABEL -> like report, but keeps small items (Trash)
+# report_any PATH LABEL [REASON] -> like report, but keeps small items (Trash)
 report_any() {
     [ -e "$1" ] || return 0
-    size=$(kb "$1")
-    size=${size:-0}
-    printf '%s\t%s\n' "$size" "$1" >> "$LOG"
-    printf '  %6s  %s\n' "$(fmt_kb "$size")" "$2"
-    [ "$APPLY" = 1 ] && rm -rf "$1"
-    return 0
+    plan "$(kb "$1")" "$2" "${3:-}" rm "$1"
 }
 
-# report_files DIR LABEL -> delete stale files inside DIR, aggregate the size
+# report_files DIR LABEL -> plan removing the stale files inside DIR
 report_files() {
     [ -d "$1" ] || return 0
     n=$(find "$1" -type f ! -newer "$MARKER" -print0 2>/dev/null | tr -cd '\0' | wc -c | tr -d ' ')
     [ "${n:-0}" -gt 0 ] || return 0
     k=$(find "$1" -type f ! -newer "$MARKER" -exec du -sk {} + 2>/dev/null | awk '{s+=$1} END {print s+0}')
     [ "${k:-0}" -ge 1024 ] || return 0
-    printf '%s\t%s\n' "$k" "$1" >> "$LOG"
-    printf '  %6s  %s (%s files)\n' "$(fmt_kb "$k")" "$2" "$n"
-    [ "$APPLY" = 1 ] && find "$1" -type f ! -newer "$MARKER" -delete 2>/dev/null
-    return 0
+    plan "$k" "$2" "$n files older than ${DAYS}d" old_files "$1"
 }
 
 # caches that are expensive to rebuild, hold model downloads or are backups
@@ -177,7 +268,7 @@ skip_cache_name() {
     return 1
 }
 
-# sweep_cache_root ROOT LABEL -> report stale top-level entries in a cache dir
+# sweep_cache_root ROOT REASON -> plan stale top-level entries in a cache dir
 sweep_cache_root() {
     [ -d "$1" ] || return 0
     for d in "$1"/*; do
@@ -185,7 +276,7 @@ sweep_cache_root() {
         [ -L "$d" ] && continue
         skip_cache_name "${d##*/}" && continue
         stale "$d" || continue
-        report "$d" "$2: ${d##*/}"
+        report "$d" "${d##*/}" "$2"
     done
     return 0
 }
@@ -212,28 +303,6 @@ tilde() {
         esac
     fi
     printf '%s' "$1"
-}
-
-# shell_quote STRING -> safe to paste into a POSIX shell
-shell_quote() {
-    printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"
-}
-
-# path_arg PATH -> "$HOME"/'suffix' when possible, quoted absolute otherwise
-path_arg() {
-    if [ -n "$HOME" ]; then
-        case "$1" in
-            "$HOME") printf '"$HOME"'; return 0 ;;
-            "$HOME"/*) printf '"$HOME"/%s' "$(shell_quote "${1#"$HOME"/}")"; return 0 ;;
-        esac
-    fi
-    if [ -n "$HOME_REAL" ]; then
-        case "$1" in
-            "$HOME_REAL") printf '"$HOME"'; return 0 ;;
-            "$HOME_REAL"/*) printf '"$HOME"/%s' "$(shell_quote "${1#"$HOME_REAL"/}")"; return 0 ;;
-        esac
-    fi
-    shell_quote "$1"
 }
 
 # discover_worktrees -> exact, unlocked linked worktrees under the agent bases
@@ -295,79 +364,217 @@ worktree_verdict() {
         main_real=$(cd -P "$MAIN" 2>/dev/null && pwd -P) || main_real=""
     fi
     if [ -z "$main_real" ] || [ "$main_real" = "$1" ]; then
-        WHY="main checkout, kept"; return 1
+        WHY="main checkout"; return 1
     fi
     if ! status=$(GIT_OPTIONAL_LOCKS=0 git -C "$1" status --porcelain --untracked-files=all --ignore-submodules=none 2>/dev/null); then
-        WHY="git status failed, kept"; return 1
+        WHY="git status failed"; return 1
     fi
     dirty=$(printf '%s\n' "$status" | sed '/^$/d' | wc -l | tr -d ' ')
     if [ "${dirty:-0}" -gt 0 ]; then
-        WHY="$dirty changes, kept"; return 1
+        WHY="$dirty uncommitted changes"; return 1
     fi
-    head=$(git -C "$1" rev-parse HEAD 2>/dev/null) || { WHY="git failed, kept"; return 1; }
+    head=$(git -C "$1" rev-parse HEAD 2>/dev/null) || { WHY="git failed"; return 1; }
     if [ -z "$(git -C "$1" for-each-ref --contains "$head" --count=1 refs/heads refs/tags --format='%(refname)' 2>/dev/null)" ]; then
-        WHY="commits not on a branch, kept"; return 1
+        WHY="commits not on a branch"; return 1
     fi
-    pr_check "$1" "$head" || { WHY="$PR_NOTE, kept"; return 1; }
+    pr_check "$1" "$head" || { WHY="$PR_NOTE"; return 1; }
     if [ "$PR_DONE" = 1 ]; then
         WHY=$PR_NOTE; return 0
     fi
     if ! stale_worktree "$1"; then
-        WHY="${PR_NOTE:+$PR_NOTE, }recent, kept"; return 1
+        WHY="${PR_NOTE:+$PR_NOTE, }used in the last ${WT_DAYS}d"; return 1
     fi
     WHY="${PR_NOTE:-clean}, untouched ${WT_DAYS}d"
     return 0
 }
 
 # classify_worktrees -> decide every worktree up front. Verdicts go to
-# WT_ROWS, removable ones to WT_REMOVE, and WORKTREE_LIST keeps only the rest,
-# so the Gradle and build-output scans skip trees that are going away.
-# Sizes are measured in the background (du on big checkouts is the slow
-# part) and only read back in report_worktrees.
+# WT_ROWS, and WORKTREE_LIST keeps only the kept ones, so the Gradle and
+# build-output scans skip trees that may go away. Sizes are measured in the
+# background (du on big checkouts is the slow part) and only read back in
+# report_worktrees.
 classify_worktrees() {
-    : > "$WT_ROWS"; : > "$WT_REMOVE"; : > "$WT_KEPT"; : > "$WT_SIZES"
+    : > "$WT_ROWS"; : > "$WT_KEPT"; : > "$WT_SIZES"
     while IFS= read -r wt; do
         [ -d "$wt" ] || continue
         du -sk "$wt" 2>/dev/null >> "$WT_SIZES" &
         if worktree_verdict "$wt"; then
             flag=1
-            printf '%s\t%s\n' "$MAIN" "$wt" >> "$WT_REMOVE"
         else
             flag=0
             printf '%s\n' "$wt" >> "$WT_KEPT"
         fi
-        printf '%s\t%s\t%s\n' "$flag" "$wt" "$WHY" >> "$WT_ROWS"
+        printf '%s\t%s\t%s\t%s\n' "$flag" "$wt" "$WHY" "$MAIN" >> "$WT_ROWS"
     done < "$WORKTREE_LIST"
     cp "$WT_KEPT" "$WORKTREE_LIST"
 }
 
-# report_worktrees -> print the rows, remove the safe ones with --apply
 report_worktrees() {
     if [ ! -s "$WT_ROWS" ]; then
         note "no agent worktrees found"; return 0
     fi
     wait
-    while IFS="$(printf '\t')" read -r flag wt why; do
+    while IFS="$TAB" read -r flag wt why main; do
         size=$(awk -F'\t' -v p="$wt" '$2 == p { print $1; exit }' "$WT_SIZES")
-        [ "$flag" = 1 ] && printf '%s\t%s\n' "${size:-0}" "$wt" >> "$LOG"
-        printf '  %6s  %s (%s)\n' "$(fmt_kb "${size:-0}")" "$(tilde "$wt")" "$why"
+        if [ "$flag" = 1 ]; then
+            plan "${size:-0}" "$(tilde "$wt")" "$why" worktree "$main" "$wt"
+        else
+            keep "${size:-0}" "$(tilde "$wt")" "$why"
+        fi
     done < "$WT_ROWS"
-    [ "$APPLY" = 1 ] || return 0
-    while IFS="$(printf '\t')" read -r main wt; do
-        # no --force: git itself refuses if anything changed since the checks
-        git -C "$main" worktree remove -- "$wt" >/dev/null 2>&1 ||
-            note "$(tilde "$wt"): remove failed, kept"
-    done < "$WT_REMOVE"
-    return 0
 }
 
-echo "${BOLD}sweep${OFF}  older-than ${DAYS}d  $([ "$APPLY" = 1 ] && echo APPLY || echo 'dry run')"
+# --- Delete ------------------------------------------------------------------
+
+# apply_items FILE -> run the actions of the plan rows in FILE
+apply_items() {
+    freed=0; failed=0
+    while IFS="$TAB" read -r size sec label reason action a1 a2; do
+        ok=1
+        case "$action" in
+            rm) rm -rf "$a1" 2>/dev/null; [ -e "$a1" ] && ok=0 ;;
+            old_files) find "$a1" -type f ! -newer "$MARKER" -delete 2>/dev/null ;;
+            installers) find_installers -print0 | xargs -0 rm -f ;;
+            build_cache) find "$a1" -type f ! -newer "$BC_MARKER" -delete 2>/dev/null ;;
+            jdk_archives) find "$a1" -maxdepth 1 -type f \( -name '*.tar.gz' -o -name '*.zip' \) -delete 2>/dev/null ;;
+            # no --force: git itself refuses if anything changed since the scan
+            worktree) git -C "$a1" worktree remove -- "$a2" >/dev/null 2>&1 || ok=0 ;;
+            run)
+                printf '  %s$ %s%s\n' "$CYN" "$a1" "$OFF"
+                sh -c "$a1" < /dev/tty || ok=0
+                ;;
+            *) ok=0 ;;
+        esac
+        if [ "$ok" = 1 ]; then
+            freed=$((freed + size))
+            printf '  %s✓%s %6s  %s\n' "$GRN" "$OFF" "$(fmt_kb "$size")" "$label"
+        else
+            failed=$((failed + 1))
+            printf '  %s✗%s %6s  %s %s(failed, kept)%s\n' "$RED" "$OFF" "$(fmt_kb "$size")" "$label" "$DIM" "$OFF"
+        fi
+    done < "$1"
+    printf '\n%sfreed %s%s' "$BOLD" "$(fmt_kb "$freed")" "$OFF"
+    [ "$failed" -gt 0 ] && printf ', %s failed' "$failed"
+    printf '\n'
+}
+
+# --- Picker ------------------------------------------------------------------
+# A checklist over the plan rows, drawn on the alternate screen. Selection is
+# a string of 0/1, one per row; commands to run yourself start at 0.
+
+ESC=$(printf '\033')
+
+# read_key -> up, down, space, all, enter, quit or none
+read_key() {
+    k=$(dd bs=1 count=1 2>/dev/null < /dev/tty)
+    case "$k" in
+        "$ESC")
+            # arrows send ESC [ A; a lone Esc times out with nothing after it
+            stty min 0 time 1 < /dev/tty
+            rest=$(dd bs=1 count=2 2>/dev/null < /dev/tty)
+            stty min 1 time 0 < /dev/tty
+            case "$rest" in
+                '[A'|OA) echo up ;;
+                '[B'|OB) echo down ;;
+                '') echo quit ;;
+                *) echo none ;;
+            esac ;;
+        ' ') echo space ;;
+        '') echo enter ;;
+        k|K) echo up ;;
+        j|J) echo down ;;
+        a|A) echo all ;;
+        q|Q) echo quit ;;
+        *) echo none ;;
+    esac
+}
+
+menu_draw() {
+    awk -F'\t' -v sel="$sel" -v cur="$cur" -v top="$top" -v rows="$rows" -v cols="$cols" \
+        -v b="$BOLD" -v d="$DIM" -v o="$OFF" -v c="$CYN" -v g="$GRN" -v y="$YEL" '
+        function fmt(k) {
+            if (k <= 0) return ""
+            if (k >= 1048576) return sprintf("%.1fG", k / 1048576)
+            if (k >= 1024) return sprintf("%.0fM", k / 1024)
+            return sprintf("%dK", k)
+        }
+        { size[NR] = $1; sec[NR] = $2; lab[NR] = $3; act[NR] = $5; arg[NR] = $6
+          if (length($3) > w) w = length($3)
+          if (substr(sel, NR, 1) == "1") { cnt++; tot += $1 } }
+        END {
+            n = NR
+            if (w > cols - 40) w = cols - 40
+            if (w < 16) w = 16
+            printf "\033[H\033[J%ssweep%s  %spick what to clean%s\n\n", b, o, d, o
+            last = top + rows - 1; if (last > n) last = n
+            for (i = top; i <= last; i++) {
+                on = substr(sel, i, 1) == "1"
+                l = lab[i]; if (length(l) > w) l = "..." substr(l, length(l) - w + 4)
+                extra = act[i] == "run" ? "$ " arg[i] : sec[i]
+                line = sprintf("%6s  %-" w "s  ", fmt(size[i]), l)
+                room = cols - 6 - length(line); if (room < 0) room = 0
+                if (length(extra) > room) extra = substr(extra, 1, room)
+                mark = on ? g "●" o : d "○" o
+                if (i == cur)
+                    printf "%s▶%s %s %s%s%s%s\n", c, o, mark, c, line, extra, o
+                else
+                    printf "  %s %s%s%s%s\n", mark, (size[i] >= 1048576 ? y : ""), line, (act[i] == "run" ? c : d), extra o
+            }
+            printf "\n%s%d selected, %s%s", b, cnt, (tot > 0 ? fmt(tot) : "0"), o
+            if (n > rows) printf "  %s%d-%d of %d%s", d, top, last, n, o
+            printf "\n%s↑↓ move | Space select | A all | Enter continue | Q quit%s", d, o
+        }' "$PLAN"
+}
+
+menu_restore() {
+    stty "$old_stty" < /dev/tty
+    tput cnorm 2>/dev/null; tput rmcup 2>/dev/null
+}
+
+# menu OUT -> write the chosen plan rows to OUT, return 1 on quit or none
+menu() {
+    n=$(wc -l < "$PLAN" | tr -d ' ')
+    sel=$(awk -F'\t' '{ printf "%s", ($5 == "run" ? 0 : 1) }' "$PLAN")
+    cur=1; top=1
+    old_stty=$(stty -g < /dev/tty)
+    trap 'menu_restore; exit 130' INT TERM
+    stty -icanon -echo min 1 time 0 < /dev/tty
+    tput smcup 2>/dev/null; tput civis 2>/dev/null
+    while :; do
+        rows=$(( $(tput lines 2>/dev/null || echo 24) - 6 )); [ "$rows" -lt 3 ] && rows=3
+        cols=$(tput cols 2>/dev/null || echo 100)
+        [ "$cur" -lt "$top" ] && top=$cur
+        [ "$cur" -ge $((top + rows)) ] && top=$((cur - rows + 1))
+        menu_draw
+        case "$(read_key)" in
+            up) [ "$cur" -gt 1 ] && cur=$((cur - 1)) ;;
+            down) [ "$cur" -lt "$n" ] && cur=$((cur + 1)) ;;
+            space) sel=$(printf '%s' "$sel" | awk -v i="$cur" '{ printf "%s%s%s", substr($0, 1, i - 1), (substr($0, i, 1) == "1" ? 0 : 1), substr($0, i + 1) }') ;;
+            all) case "$sel" in *0*) sel=$(printf '%s' "$sel" | tr 0 1) ;; *) sel=$(printf '%s' "$sel" | tr 1 0) ;; esac ;;
+            enter) break ;;
+            quit) menu_restore; trap - INT TERM; return 1 ;;
+        esac
+    done
+    menu_restore; trap - INT TERM
+    awk -v sel="$sel" 'substr(sel, NR, 1) == "1"' "$PLAN" > "$1"
+    [ -s "$1" ]
+}
+
+# --- Scan --------------------------------------------------------------------
+
+case "$MODE" in
+    apply) mode_label="${RED}apply${OFF}" ;;
+    pick) mode_label="pick after scan" ;;
+    *) mode_label="dry run" ;;
+esac
+printf '%ssweep%s  %s· %s · older than %sd%s\n' "$BOLD" "$OFF" "$DIM" "$mode_label" "$DAYS" "$OFF"
+
+progress "worktrees and their PRs"
 discover_worktrees
 classify_worktrees
 
 # --- System and app caches -------------------------------------------------
-echo
-echo "${BOLD}system caches${OFF}"
+section "system caches"
 sweep_cache_root "$HOME/Library/Caches" "app cache"
 # Google holds Chrome and Android Studio side by side, so split it per app
 sweep_cache_root "$HOME/Library/Caches/Google" "app cache"
@@ -382,29 +589,27 @@ if [ "$CONTAINERS" = 1 ]; then
         [ -d "$cache" ] || continue
         [ -L "$cache" ] && continue
         stale "$cache" || continue
-        report "$cache" "container cache: ${c##*/}"
+        report "$cache" "${c##*/}" "container cache"
     done
 else
-    note "sandboxed app caches skipped (use --containers, slow)"
+    note "sandboxed app caches skipped" "(--containers to include, slow)"
 fi
 
 # --- Logs and temporary files ----------------------------------------------
-echo
-echo "${BOLD}logs and temp${OFF}"
-report_files "$HOME/Library/Logs" "user logs older than ${DAYS}d"
-[ -n "${TMPDIR:-}" ] && report_files "${TMPDIR%/}" "temporary files older than ${DAYS}d"
+section "logs and temp"
+report_files "$HOME/Library/Logs" "user logs"
+[ -n "${TMPDIR:-}" ] && report_files "${TMPDIR%/}" "temporary files"
 
 # --- Trash and installers --------------------------------------------------
-echo
-echo "${BOLD}trash and downloads${OFF}"
+section "trash and downloads"
 if [ -d "$HOME/.Trash" ]; then
     if command ls -A "$HOME/.Trash" >/dev/null 2>&1; then
         for item in "$HOME/.Trash"/* "$HOME/.Trash"/.[!.]* "$HOME/.Trash"/..?*; do
             [ -e "$item" ] || continue
-            report_any "$item" "Trash: ${item##*/}"
+            report_any "$item" "${item##*/}" "in Trash"
         done
     else
-        note "Trash not readable, grant Full Disk Access to your terminal"
+        note "Trash not readable" "(grant Full Disk Access to your terminal)"
     fi
 fi
 
@@ -413,18 +618,15 @@ if [ -d "$HOME/Downloads" ]; then
     if [ "${n:-0}" -gt 0 ]; then
         k=$(find_installers -exec du -sk {} + | awk '{s+=$1} END {print s+0}')
         if [ "$DOWNLOAD_CLEAN" = 1 ]; then
-            printf '%s\t%s\n' "$k" "$HOME/Downloads" >> "$LOG"
-            printf '  %6s  old installers in Downloads (%s files)\n' "$(fmt_kb "$k")" "$n"
-            [ "$APPLY" = 1 ] && find_installers -print0 | xargs -0 rm -f
+            plan "$k" "old installers in Downloads" "$n files" installers
         else
-            printf '  %6s  old installers in Downloads (%s files, run: sweep --downloads)\n' "$(fmt_kb "$k")" "$n"
+            keep "$k" "old installers in Downloads" "$n files, sweep --downloads"
         fi
     fi
 fi
 
 # --- Gradle version caches -------------------------------------------------
-echo
-echo "${BOLD}gradle${OFF}"
+section "gradle"
 
 # find_wrappers DEPTH DIR... -> gradle-wrapper.properties files, skipping the
 # big trees that never hold one
@@ -433,6 +635,16 @@ find_wrappers() {
     find "$@" -maxdepth "$depth" \
         \( -name node_modules -o -name .git -o -name build -o -name .gradle -o -name Pods \) -prune \
         -o -name gradle-wrapper.properties -print 2>/dev/null
+}
+
+# find_gradle_configs DEPTH DIR... -> build scripts, version catalogs and
+# properties, where an ndkVersion can be pinned
+find_gradle_configs() {
+    depth=$1; shift
+    find "$@" -maxdepth "$depth" \
+        \( -name node_modules -o -name .git -o -name build -o -name .gradle -o -name Pods \) -prune \
+        -o -type f \( -name '*.gradle' -o -name '*.gradle.kts' -o -name '*.toml' -o -name '*.properties' \) \
+        -print 2>/dev/null
 }
 
 # a Gradle version is "in use" when a wrapper in one of the roots asks for it
@@ -449,8 +661,7 @@ REFERENCED=$(
 RUNNING=$(ps -axo command 2>/dev/null | grep -oE 'GradleDaemon [0-9]+(\.[0-9]+)+' | cut -d' ' -f2 | sort -u | tr '\n' ' ')
 
 if [ -z "$(printf '%s' "$REFERENCED" | tr -d ' ')" ]; then
-    echo "  no gradle-wrapper.properties found under the roots, skipping the cache check"
-    echo "  (pass --root to point at the right projects)"
+    note "no gradle-wrapper.properties under the roots, skipped" "(pass --root to point at your projects)"
 else
 
 for d in "$HOME"/.gradle/caches/[0-9]*; do
@@ -458,10 +669,8 @@ for d in "$HOME"/.gradle/caches/[0-9]*; do
     v=${d##*/}
     case " $REFERENCED " in *" $v "*) continue ;; esac
     case " $RUNNING " in
-        *" $v "*)
-            printf '  %6s  gradle %s cache, kept: a daemon is still using it (gradlew --stop)\n' "$(human "$d")" "$v" ;;
-        *)
-            report "$d" "gradle $v cache (no project uses it)" ;;
+        *" $v "*) keep "$(kb "$d")" "gradle $v cache" "a daemon uses it, gradlew --stop" ;;
+        *) report "$d" "gradle $v cache" "no project uses it" ;;
     esac
 done
 for d in "$HOME"/.gradle/wrapper/dists/gradle-*; do
@@ -469,10 +678,8 @@ for d in "$HOME"/.gradle/wrapper/dists/gradle-*; do
     v=${d##*/gradle-}; v=${v%-bin}; v=${v%-all}
     case " $REFERENCED " in *" $v "*) continue ;; esac
     case " $RUNNING " in
-        *" $v "*)
-            printf '  %6s  gradle %s distribution, kept: a daemon is still using it (gradlew --stop)\n' "$(human "$d")" "$v" ;;
-        *)
-            report "$d" "gradle $v distribution (no project uses it)" ;;
+        *" $v "*) keep "$(kb "$d")" "gradle $v distribution" "a daemon uses it, gradlew --stop" ;;
+        *) report "$d" "gradle $v distribution" "no project uses it" ;;
     esac
 done
 
@@ -486,12 +693,10 @@ if [ -d "$BC" ]; then
         END { printf "%d %d %d\n", n, old / 2, new / 2 }')
     n=${1:-0}; k=${2:-0}; recent=${3:-0}
     if [ "$n" -gt 0 ]; then
-        printf '%s\t%s\n' "$k" "$BC" >> "$LOG"
-        printf '  %6s  build-cache-1 entries (%s files)\n' "$(fmt_kb "$k")" "$n"
-        [ "$APPLY" = 1 ] && find "$BC" -type f ! -newer "$BC_MARKER" -delete 2>/dev/null
+        plan "$k" "build cache entries" "$n files past the cutoff" build_cache "$BC"
     fi
     if [ "$recent" -ge 1048576 ]; then
-        printf '  %6s  build-cache-1 recent entries, kept (run: sweep --build-cache)\n' "$(fmt_kb "$recent")"
+        keep "$recent" "build cache, recent entries" "sweep --build-cache"
     fi
 fi
 
@@ -501,9 +706,7 @@ if [ -d "$JDKS" ]; then
     n=$(find "$JDKS" -maxdepth 1 -type f \( -name '*.tar.gz' -o -name '*.zip' \) 2>/dev/null | wc -l | tr -d ' ')
     if [ "${n:-0}" -gt 0 ]; then
         k=$(find "$JDKS" -maxdepth 1 -type f \( -name '*.tar.gz' -o -name '*.zip' \) -exec du -sk {} + 2>/dev/null | awk '{s+=$1} END {print s+0}')
-        printf '%s\t%s\n' "$k" "$JDKS" >> "$LOG"
-        printf '  %6s  jdk archives already extracted (%s files)\n' "$(fmt_kb "$k")" "$n"
-        [ "$APPLY" = 1 ] && find "$JDKS" -maxdepth 1 -type f \( -name '*.tar.gz' -o -name '*.zip' \) -delete 2>/dev/null
+        plan "$k" "jdk archives" "$n files, already extracted" jdk_archives "$JDKS"
     fi
 fi
 
@@ -515,7 +718,7 @@ for d in "$HOME"/.gradle/daemon/[0-9]*; do
 done
 fi
 
-# scan_project_root ROOT DEPTH -> report build output and project caches
+# scan_project_root ROOT DEPTH -> plan build output and project caches
 scan_project_root() {
     [ -d "$1" ] || return 0
     find "$1" -mindepth 1 -maxdepth "$2" -type d -name build -prune 2>/dev/null | while read -r d; do
@@ -528,9 +731,7 @@ scan_project_root() {
         fi
         size=$(kb "$d")
         [ "${size:-0}" -ge 10240 ] || continue
-        printf '%s\t%s\n' "$size" "$d" >> "$LOG"
-        printf '  %6s  %s\n' "$(fmt_kb "$size")" "$(tilde "$d")"
-        [ "$APPLY" = 1 ] && rm -rf "$d"
+        plan "$size" "$(tilde "$d")" "build output" rm "$d"
     done
     find "$1" -mindepth 1 -maxdepth "$2" -type d -name .gradle -prune 2>/dev/null | while read -r g; do
         for sub in "$g"/configuration-cache "$g"/[0-9]*; do
@@ -540,17 +741,14 @@ scan_project_root() {
             stale_build "$sub" || continue
             size=$(kb "$sub")
             [ "${size:-0}" -ge 10240 ] || continue
-            printf '%s\t%s\n' "$size" "$sub" >> "$LOG"
-            printf '  %6s  %s (project cache)\n' "$(fmt_kb "$size")" "$(tilde "$sub")"
-            [ "$APPLY" = 1 ] && rm -rf "$sub"
+            plan "$size" "$(tilde "$sub")" "project cache" rm "$sub"
         done
     done
     return 0
 }
 
 # --- Project build output --------------------------------------------------
-echo
-echo "${BOLD}project artifacts${OFF}"
+section "project artifacts"
 for root in $ROOTS; do
     scan_project_root "$root" 4
 done
@@ -559,23 +757,42 @@ while IFS= read -r root; do
 done < "$WORKTREE_LIST"
 
 # --- Android ---------------------------------------------------------------
-echo
-echo "${BOLD}android${OFF}"
+section "android"
 for d in "$HOME"/.android/avd/*.avd/snapshots; do
     [ -d "$d" ] || continue
     stale_build "$d" || continue
-    report "$d" "$(tilde "$d") (cold boot recreates it)"
+    report "$d" "$(tilde "$d")" "cold boot recreates it"
 done
 report "$HOME/.android/cache" "android sdk temp cache"
 
+# NDK versions no project pins. AGP downloads a missing NDK again on the next
+# build, so only the newest one is kept as a fallback. Skipped when the roots
+# hold no Gradle projects, since then nothing would count as pinned.
+if [ -d "$ANDROID_SDK/ndk" ] && [ -n "$(printf '%s' "$REFERENCED" | tr -d ' ')" ]; then
+    NDK_PINNED=$(
+        {
+            find_gradle_configs 7 $ROOTS
+            while IFS= read -r wt; do
+                find_gradle_configs 4 "$wt"
+            done < "$WORKTREE_LIST"
+        } | xargs grep -ohE '[0-9]+\.[0-9]+\.[0-9]{7,}' 2>/dev/null | sort -u | tr '\n' ' '
+    )
+    newest=$(ls -d "$ANDROID_SDK"/ndk/[0-9]* 2>/dev/null | sort -V | tail -1)
+    for d in "$ANDROID_SDK"/ndk/[0-9]*; do
+        [ -d "$d" ] && [ "$d" != "$newest" ] || continue
+        case " $NDK_PINNED " in *" ${d##*/} "*) continue ;; esac
+        stale "$d" || continue
+        report "$d" "ndk ${d##*/}" "no project pins it, newest is ${newest##*/}"
+    done
+fi
+
 # --- Toolchains ------------------------------------------------------------
-echo
-echo "${BOLD}toolchains${OFF}"
+section "toolchains"
 report "$HOME/Library/Developer/Xcode/DerivedData" "Xcode DerivedData"
 for d in "$HOME"/Library/Developer/Xcode/iOS\ DeviceSupport/*; do
     [ -d "$d" ] || continue
     stale_build "$d" || continue
-    report "$d" "Xcode device support: ${d##*/}"
+    report "$d" "Xcode device support ${d##*/}"
 done
 report "$HOME/Library/Developer/CoreSimulator/Caches" "CoreSimulator caches"
 
@@ -585,14 +802,13 @@ report "$HOME/go/pkg/mod/cache/download" "go module downloads"
 report "$HOME/.cargo/registry/cache" "cargo registry cache"
 
 # --- IDE caches ------------------------------------------------------------
-echo
-echo "${BOLD}ide caches${OFF}"
+section "ide caches"
 # caches left behind by IDE versions a newer install has replaced
 for family in Google/AndroidStudio JetBrains/IntelliJIdea; do
     newest=$(ls -d "$HOME/Library/Caches/$family"[0-9]* 2>/dev/null | sort -V | tail -1)
     for d in "$HOME/Library/Caches/$family"[0-9]*; do
         [ -d "$d" ] && [ "$d" != "$newest" ] || continue
-        report "$d" "${d##*/} cache (replaced by ${newest##*/})"
+        report "$d" "${d##*/} cache" "replaced by ${newest##*/}"
     done
 done
 # Toolbox keeps installers and the previous IDE builds for rollback
@@ -600,67 +816,58 @@ report "$HOME/Library/Caches/JetBrains/Toolbox/download" "toolbox downloads"
 report "$HOME/Library/Caches/JetBrains/Toolbox/backup" "toolbox rollback backups"
 
 # --- Agent caches ----------------------------------------------------------
-echo
-echo "${BOLD}agent caches${OFF}"
-if [ -d "$HOME/.codex/cache" ]; then
-    sweep_cache_root "$HOME/.codex/cache" "codex cache"
-fi
+section "agent caches"
+sweep_cache_root "$HOME/.codex/cache" "codex cache"
 if [ -d "$HOME/.claude/cache" ] && stale "$HOME/.claude/cache"; then
     report "$HOME/.claude/cache" "claude cache"
 fi
-if [ -d "$HOME/.t3/caches" ]; then
-    sweep_cache_root "$HOME/.t3/caches" "t3 cache"
-fi
-report_files "$HOME/.local/share/opencode/log" "opencode logs older than ${DAYS}d"
+sweep_cache_root "$HOME/.t3/caches" "t3 cache"
+report_files "$HOME/.local/share/opencode/log" "opencode logs"
 if [ -d "$HOME/.local/share/opencode/snapshot" ]; then
-    printf '  %6s  opencode snapshots (kept: used for revert)\n' "$(human "$HOME/.local/share/opencode/snapshot")"
+    keep "$(kb "$HOME/.local/share/opencode/snapshot")" "opencode snapshots" "used for revert"
 fi
 if [ -d "$HOME/.codex/packages" ]; then
-    printf '  %6s  codex packages (installed runtime, kept)\n' "$(human "$HOME/.codex/packages")"
+    keep "$(kb "$HOME/.codex/packages")" "codex packages" "installed runtime"
 fi
 
 # --- Worktrees ---------------------------------------------------------------
-echo
-echo "${BOLD}worktrees${OFF}"
+section "worktrees"
 report_worktrees
 
 # --- Report only -----------------------------------------------------------
-echo
-echo "${BOLD}report only${OFF}"
+section "run these yourself"
 if [ -d "$HOME/Library/Caches/Homebrew" ]; then
-    printf '  %6s  homebrew downloads (run: brew cleanup -s)\n' "$(human "$HOME/Library/Caches/Homebrew")"
+    cmd "$(kb "$HOME/Library/Caches/Homebrew")" "homebrew downloads" "brew cleanup -s"
 fi
 for d in "$HOME/.cache/huggingface" "$HOME/.cache/whisper" "$HOME/.cache/torch" \
          "$HOME/.cache/lm-studio" "$HOME/.ollama/models" \
          "$HOME/Library/Caches/ms-playwright" "$HOME/Library/Caches/puppeteer"; do
     [ -d "$d" ] || continue
-    printf '  %6s  %s, left alone: expensive to download again\n' "$(human "$d")" "$(tilde "$d")"
+    keep "$(kb "$d")" "$(tilde "$d")" "expensive to download again"
 done
 if command -v docker >/dev/null 2>&1; then
-    note "docker images and volumes (run: docker system prune -af --volumes)"
+    cmd 0 "docker images and volumes" "docker system prune -af --volumes"
 fi
-if [ -d "$HOME/Library/Application Support/MobileSync/Backup" ]; then
-    printf '  %6s  iOS backups\n' "$(human "$HOME/Library/Application Support/MobileSync/Backup")"
-fi
-if [ -d "$HOME/Library/Containers/com.apple.mail/Data/Library/Mail Downloads" ]; then
-    printf '  %6s  Mail downloads\n' "$(human "$HOME/Library/Containers/com.apple.mail/Data/Library/Mail Downloads")"
-fi
-if [ -d "$HOME/Library/Developer/Xcode/Archives" ]; then
-    printf '  %6s  Xcode archives\n' "$(human "$HOME/Library/Developer/Xcode/Archives")"
-fi
+for d in "$HOME/Library/Application Support/MobileSync/Backup:iOS backups" \
+         "$HOME/Library/Containers/com.apple.mail/Data/Library/Mail Downloads:Mail downloads" \
+         "$HOME/Library/Developer/Xcode/Archives:Xcode archives"; do
+    [ -d "${d%%:*}" ] || continue
+    keep "$(kb "${d%%:*}")" "${d##*:}" "check by hand"
+done
 if command -v tmutil >/dev/null 2>&1; then
     n=$(tmutil listlocalsnapshots / 2>/dev/null | grep -c '^com.apple' || true)
-    [ "${n:-0}" -gt 0 ] && note "local Time Machine snapshots: $n (run: sudo tmutil deletelocalsnapshots /)"
+    [ "${n:-0}" -gt 0 ] && cmd 0 "Time Machine local snapshots ($n)" "sudo tmutil deletelocalsnapshots /"
 fi
 if command -v xcrun >/dev/null 2>&1; then
     n=$(xcrun simctl list devices unavailable 2>/dev/null | grep -c '^    ' || true)
-    [ "${n:-0}" -gt 0 ] && note "unavailable simulators: $n (run: xcrun simctl delete unavailable)"
+    [ "${n:-0}" -gt 0 ] && cmd 0 "unavailable simulators ($n)" "xcrun simctl delete unavailable"
 fi
 if [ -d /Library/Caches ]; then
-    printf '  %6s  system caches (run: sudo find /Library/Caches -mindepth 1 -maxdepth 1 -mtime +%s -exec rm -rf {} +)\n' \
-        "$(human /Library/Caches)" "$DAYS"
+    k=$(kb /Library/Caches)
+    [ "${k:-0}" -ge 102400 ] &&
+        cmd "$k" "system caches" "sudo find /Library/Caches -mindepth 1 -maxdepth 1 -mtime +$DAYS -exec rm -rf {} +"
 fi
-SDK="$HOME/Library/Android/sdk/system-images"
+SDK="$ANDROID_SDK/system-images"
 if [ -d "$SDK" ]; then
     for img in "$SDK"/*/*/*; do
         [ -d "$img" ] || continue
@@ -672,18 +879,54 @@ if [ -d "$SDK" ]; then
         [ "$used" = 1 ] && continue
         size=$(kb "$img")
         [ "${size:-0}" -ge 1024 ] || continue
-        printf '  %6s  system image %s\n' "$(human "$img")" "$rel"
-        printf '           sdkmanager --uninstall "system-images;%s"\n' "$(echo "$rel" | tr '/' ';')"
+        cmd "$size" "system image $rel" "sdkmanager --uninstall \"system-images;$(echo "$rel" | tr '/' ';')\""
     done
 fi
 for vol in /Volumes/*; do
     mount | grep -q "on $vol (.*read-only" || continue
-    printf '  %6s  mounted image %s  (hdiutil detach %s)\n' "$(human "$vol")" "${vol##*/}" "'$vol'"
+    cmd "$(kb "$vol")" "mounted image ${vol##*/}" "hdiutil detach '$vol'"
 done
+section ""
 
+# --- Summary and delete ------------------------------------------------------
+SAFE="$TMP/safe"
+awk -F'\t' '$5 != "run"' "$PLAN" > "$SAFE"
+count=$(wc -l < "$SAFE" | tr -d ' ')
+total=$(awk -F'\t' '{ t += $1 } END { print t + 0 }' "$SAFE")
 echo
-awk -F'\t' '{s+=$1} END { if (s >= 1048576) printf "%.1f GB\n", s/1048576; else printf "%.0f MB\n", s/1024 }' "$LOG" |
-    sed "s/^/${BOLD}total reclaimable${OFF}: /"
-[ "$APPLY" = 1 ] || printf 'nothing deleted. rerun with %s--apply%s to remove the items above.\n' "$BOLD" "$OFF"
+if [ "$count" = 0 ]; then
+    printf '%snothing sweep can reclaim on its own%s\n' "$BOLD" "$OFF"
+else
+    printf '%s%s%s reclaimable in %s items\n' "$BOLD$GRN" "$(fmt_kb "$total")" "$OFF" "$count"
+fi
 [ "$BUILDS" = 1 ] || [ "$ALL" = 1 ] ||
-    printf 'recent build output is kept. rerun with %s--builds%s to include it.\n' "$BOLD" "$OFF"
+    printf '%srecent build output is kept, --builds includes it%s\n' "$DIM" "$OFF"
+
+case "$MODE" in
+    dry)
+        [ -s "$PLAN" ] &&
+            printf '%snothing deleted. run sweep in a terminal to pick, or --apply for all%s\n' "$DIM" "$OFF"
+        ;;
+    apply)
+        # --apply never runs the commands listed under "run these yourself"
+        [ "$count" -gt 0 ] && { echo; apply_items "$SAFE"; }
+        ;;
+    pick)
+        [ -s "$PLAN" ] || exit 0
+        TODO="$TMP/todo"
+        if ! menu "$TODO"; then
+            printf '\nnothing deleted\n'; exit 0
+        fi
+        n=$(wc -l < "$TODO" | tr -d ' ')
+        t=$(awk -F'\t' '{ t += $1 } END { print t + 0 }' "$TODO")
+        printf '\n%sabout to clean%s\n' "$BOLD" "$OFF"
+        awk -F'\t' '{ if ($5 == "run") print "cmd\t" $1 "\t" $3 "\t" $6; else print "del\t" $1 "\t" $3 "\t" $2 }' "$TODO" > "$BUF"
+        render "$BUF"
+        printf '\nclean %s items, %s? [y/N] ' "$n" "$(fmt_kb "$t")"
+        read -r ans < /dev/tty || ans=n
+        case "$ans" in
+            y|Y|yes) echo; apply_items "$TODO" ;;
+            *) printf 'nothing deleted\n' ;;
+        esac
+        ;;
+esac
