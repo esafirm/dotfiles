@@ -61,7 +61,7 @@
       "mcp__android-studio__replace_text_in_file"
     ]
   },
-  "model": "claude-fable-5-2",
+  "model": "opus",
   "hooks": {
     "SessionStart": [
       {

@@ -43,7 +43,7 @@ NONCASK=(
     wget
     htop
     gifsicle
-    cdiff
+    ydiff
     tree
     ripgrep
     safe-rm
@@ -54,6 +54,8 @@ NONCASK=(
     tokei
     neovim
     fzf
+    bat
+    jq
 )
 
 ## Cask
@@ -64,7 +66,6 @@ CASKS=(
     visual-studio-code
     transmission
     jetbrains-toolbox
-    shiftit
     ghostty
 )
 

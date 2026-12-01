@@ -5,10 +5,12 @@ bin/*
 !bin/sweep
 !bin/firebase-mcp
 !bin/git-branch-label
+!bin/git-reports
 !bin/herdr-presentation
 !bin/herdr-presentation-status
 !bin/play-store-mcp
 !bin/opencode-claude
+!bin/opencode-profile
 
 ## Hold secret
 secrets

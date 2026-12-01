@@ -33,7 +33,7 @@ mkdir -p $BIN
 
 # Linux specific
 if isLinux; then
-    source ./linux/path.sh
+    source "$DOT/linux/path.sh"
 fi
 
 ## JS
@@ -146,3 +146,5 @@ export PATH="$BUN_INSTALL/bin:$PATH"
 
 # maestro-runner
 export PATH="$HOME/.maestro-runner/bin:$PATH"
+
+export PATH="$HOME/.revyl/bin:$PATH"

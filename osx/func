@@ -8,7 +8,17 @@ setupmitmproxy(){
     
     pfctl -f $DESTINATION
     
-    echo "ALL ALL=NOPASSWD: /sbin/pfctl -s state" >> /etc/sudoers
+    local sudoers_file="/etc/sudoers.d/mitmproxy"
+    local sudoers_rule="ALL ALL=NOPASSWD: /sbin/pfctl -s state"
+    if [ ! -f "$sudoers_file" ] || ! grep -Fqx "$sudoers_rule" "$sudoers_file"; then
+        local tmp_sudoers
+        tmp_sudoers="$(mktemp)"
+        printf '%s\n' "$sudoers_rule" > "$tmp_sudoers"
+        if visudo -cf "$tmp_sudoers"; then
+            install -m 0440 "$tmp_sudoers" "$sudoers_file"
+        fi
+        unlink "$tmp_sudoers"
+    fi
 }
 
 notif() {
