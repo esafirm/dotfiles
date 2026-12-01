@@ -40,8 +40,20 @@ DOWNLOAD_CLEAN=0
 CONTAINERS=0
 ROOTS="$HOME/Documents/bandlab $HOME/Documents/oss $HOME/AndroidStudioProjects"
 TAB=$(printf '\t')
+NL=$(printf '\nx'); NL=${NL%x}
+# an empty HOME would turn $HOME/Library/... into /Library/...
+if [ -z "${HOME:-}" ] || [ ! -d "$HOME" ]; then
+    echo "sweep: HOME is empty or missing" >&2; exit 1
+fi
+# TMP lives inside $TMPDIR, so the temp file sweep skips it (see old_files)
 TMP=$(mktemp -d -t sweep) || exit 1
-trap 'rm -rf "$TMP"' EXIT
+IN_MENU=0
+cleanup() {
+    [ "$IN_MENU" = 1 ] && menu_restore
+    rm -rf "$TMP"
+}
+trap cleanup EXIT
+trap 'exit 130' INT TERM HUP
 MARKER="$TMP/marker"
 WT_MARKER="$TMP/wt-marker"
 BUILD_MARKER="$MARKER"
@@ -120,6 +132,10 @@ ANDROID_SDK=${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$HOME/Library/Android/sdk}}
 
 kb() { du -sk "$1" 2>/dev/null | cut -f1; }
 fmt_kb() { awk -v k="$1" 'BEGIN { if (k >= 1048576) printf "%.1fG", k/1048576; else if (k >= 1024) printf "%.0fM", k/1024; else printf "%dK", k }'; }
+# newest_dir PATH... -> the highest version among the directories given
+newest_dir() {
+    for d in "$@"; do [ -d "$d" ] && printf '%s\n' "$d"; done | sort -V | tail -1
+}
 
 # --- Output ------------------------------------------------------------------
 # Rows are buffered per section, so the header can carry the section total and
@@ -136,17 +152,32 @@ row() { printf '%s\t%s\t%s\t%s\n' "$1" "${2:-0}" "$3" "${4:-}" >> "$BUF"; }
 keep() { row keep "$1" "$2" "$3"; }
 note() { row note 0 "$1" "${2:-}"; }
 
+# odd_name STR... -> true when a tab or newline would break the plan file
+odd_name() {
+    case "$*" in *"$TAB"*|*"$NL"*) return 0 ;; esac
+    return 1
+}
+
 # plan SIZE_KB LABEL REASON ACTION ARG... -> a removable item
 plan() {
+    if odd_name "$2" "$5" "${6:-}" "${7:-}"; then
+        note "skipped a path with a tab or newline in its name"; return 0
+    fi
     row del "${1:-0}" "$2" "$3"
     plan_entry "$@"
 }
 
-# cmd SIZE_KB LABEL COMMAND -> a command to run yourself, offered in the
-# picker but never run by --apply
-cmd() {
+# cmd SIZE_KB LABEL COMMAND -> a fixed command to run yourself
+# cmd_exec SIZE_KB LABEL SHOWN ACTION ARG -> same, but the argument comes from
+# a file name, so it runs through a dedicated action and never through sh -c.
+# Both are offered in the picker, start unselected and never run by --apply.
+cmd() { cmd_exec "$1" "$2" "$3" cmd_sh "$3"; }
+cmd_exec() {
+    if odd_name "$2" "$5"; then
+        note "skipped a path with a tab or newline in its name"; return 0
+    fi
     row cmd "$1" "$2" "$3"
-    plan_entry "$1" "$2" "" run "$3"
+    plan_entry "$1" "$2" "$3" "$4" "$5"
 }
 
 plan_entry() {
@@ -195,7 +226,7 @@ render() {
 section() {
     progress_done
     if [ -n "$CUR" ] && [ -s "$BUF" ]; then
-        total=$(awk -F'\t' -v s="$CUR" '$2 == s && $5 != "run" { t += $1 } END { print t + 0 }' "$PLAN")
+        total=$(awk -F'\t' -v s="$CUR" '$2 == s && $5 !~ /^cmd_/ { t += $1 } END { print t + 0 }' "$PLAN")
         printf '\n%s%s%s' "$BOLD" "$CUR" "$OFF"
         [ "$total" -gt 0 ] && printf '  %s%s%s' "$GRN" "$(fmt_kb "$total")" "$OFF"
         printf '\n'
@@ -247,12 +278,20 @@ report_any() {
     plan "$(kb "$1")" "$2" "${3:-}" rm "$1"
 }
 
+# old_files DIR ACTION... -> stale files inside DIR. Sweep's own TMP is pruned:
+# it sits in $TMPDIR and its age markers are backdated on purpose. -delete
+# would ignore -prune, so callers remove with -exec rm.
+old_files() {
+    d=$1; shift
+    find "$d" -path "$TMP" -prune -o -type f ! -newer "$MARKER" "$@" 2>/dev/null
+}
+
 # report_files DIR LABEL -> plan removing the stale files inside DIR
 report_files() {
     [ -d "$1" ] || return 0
-    n=$(find "$1" -type f ! -newer "$MARKER" -print0 2>/dev/null | tr -cd '\0' | wc -c | tr -d ' ')
+    n=$(old_files "$1" -print0 | tr -cd '\0' | wc -c | tr -d ' ')
     [ "${n:-0}" -gt 0 ] || return 0
-    k=$(find "$1" -type f ! -newer "$MARKER" -exec du -sk {} + 2>/dev/null | awk '{s+=$1} END {print s+0}')
+    k=$(old_files "$1" -exec du -sk {} + | awk '{s+=$1} END {print s+0}')
     [ "${k:-0}" -ge 1024 ] || return 0
     plan "$k" "$2" "$n files older than ${DAYS}d" old_files "$1"
 }
@@ -433,16 +472,26 @@ apply_items() {
         ok=1
         case "$action" in
             rm) rm -rf "$a1" 2>/dev/null; [ -e "$a1" ] && ok=0 ;;
-            old_files) find "$a1" -type f ! -newer "$MARKER" -delete 2>/dev/null ;;
-            installers) find_installers -print0 | xargs -0 rm -f ;;
-            build_cache) find "$a1" -type f ! -newer "$BC_MARKER" -delete 2>/dev/null ;;
-            jdk_archives) find "$a1" -maxdepth 1 -type f \( -name '*.tar.gz' -o -name '*.zip' \) -delete 2>/dev/null ;;
+            old_files) old_files "$a1" -exec rm -f {} + || ok=0 ;;
+            installers) find_installers -print0 | xargs -0 rm -f || ok=0 ;;
+            build_cache)
+                if [ -e "$BC_MARKER" ]; then
+                    find "$a1" -type f ! -newer "$BC_MARKER" -delete 2>/dev/null || ok=0
+                else
+                    ok=0
+                fi ;;
+            jdk_archives) find "$a1" -maxdepth 1 -type f \( -name '*.tar.gz' -o -name '*.zip' \) -delete 2>/dev/null || ok=0 ;;
             # no --force: git itself refuses if anything changed since the scan
             worktree) git -C "$a1" worktree remove -- "$a2" >/dev/null 2>&1 || ok=0 ;;
-            run)
-                printf '  %s$ %s%s\n' "$CYN" "$a1" "$OFF"
-                sh -c "$a1" < /dev/tty || ok=0
-                ;;
+            cmd_*)
+                printf '  %s$ %s%s\n' "$CYN" "$reason" "$OFF"
+                case "$action" in
+                    # fixed strings written in this script, never file names
+                    cmd_sh) sh -c "$a1" < /dev/tty || ok=0 ;;
+                    cmd_detach) hdiutil detach "$a1" < /dev/tty || ok=0 ;;
+                    cmd_sdk) sdkmanager --uninstall "$a1" < /dev/tty || ok=0 ;;
+                    *) ok=0 ;;
+                esac ;;
             *) ok=0 ;;
         esac
         if [ "$ok" = 1 ]; then
@@ -450,7 +499,7 @@ apply_items() {
             printf '  %s✓%s %6s  %s\n' "$GRN" "$OFF" "$(fmt_kb "$size")" "$label"
         else
             failed=$((failed + 1))
-            printf '  %s✗%s %6s  %s %s(failed, kept)%s\n' "$RED" "$OFF" "$(fmt_kb "$size")" "$label" "$DIM" "$OFF"
+            printf '  %s✗%s %6s  %s %s(failed or partly done)%s\n' "$RED" "$OFF" "$(fmt_kb "$size")" "$label" "$DIM" "$OFF"
         fi
     done < "$1"
     printf '\n%sfreed %s%s' "$BOLD" "$(fmt_kb "$freed")" "$OFF"
@@ -466,8 +515,10 @@ ESC=$(printf '\033')
 
 # read_key -> up, down, space, all, enter, quit or none
 read_key() {
-    k=$(dd bs=1 count=1 2>/dev/null < /dev/tty)
+    # the trailing x keeps a newline (Enter) apart from nothing read (EOF)
+    k=$(dd bs=1 count=1 2>/dev/null < /dev/tty; echo x); k=${k%x}
     case "$k" in
+        "") echo quit ;;
         "$ESC")
             # arrows send ESC [ A; a lone Esc times out with nothing after it
             stty min 0 time 1 < /dev/tty
@@ -480,7 +531,7 @@ read_key() {
                 *) echo none ;;
             esac ;;
         ' ') echo space ;;
-        '') echo enter ;;
+        "$NL"|"$(printf '\r')") echo enter ;;
         k|K) echo up ;;
         j|J) echo down ;;
         a|A) echo all ;;
@@ -498,7 +549,7 @@ menu_draw() {
             if (k >= 1024) return sprintf("%.0fM", k / 1024)
             return sprintf("%dK", k)
         }
-        { size[NR] = $1; sec[NR] = $2; lab[NR] = $3; act[NR] = $5; arg[NR] = $6
+        { size[NR] = $1; sec[NR] = $2; lab[NR] = $3; why[NR] = $4; act[NR] = $5
           if (length($3) > w) w = length($3)
           if (substr(sel, NR, 1) == "1") { cnt++; tot += $1 } }
         END {
@@ -510,7 +561,7 @@ menu_draw() {
             for (i = top; i <= last; i++) {
                 on = substr(sel, i, 1) == "1"
                 l = lab[i]; if (length(l) > w) l = "..." substr(l, length(l) - w + 4)
-                extra = act[i] == "run" ? "$ " arg[i] : sec[i]
+                iscmd = act[i] ~ /^cmd_/; extra = iscmd ? "$ " why[i] : sec[i]
                 line = sprintf("%6s  %-" w "s  ", fmt(size[i]), l)
                 room = cols - 6 - length(line); if (room < 0) room = 0
                 if (length(extra) > room) extra = substr(extra, 1, room)
@@ -518,7 +569,7 @@ menu_draw() {
                 if (i == cur)
                     printf "%s▶%s %s %s%s%s%s\n", c, o, mark, c, line, extra, o
                 else
-                    printf "  %s %s%s%s%s\n", mark, (size[i] >= 1048576 ? y : ""), line, (act[i] == "run" ? c : d), extra o
+                    printf "  %s %s%s%s%s\n", mark, (size[i] >= 1048576 ? y : ""), line, (iscmd ? c : d), extra o
             }
             printf "\n%s%d selected, %s%s", b, cnt, (tot > 0 ? fmt(tot) : "0"), o
             if (n > rows) printf "  %s%d-%d of %d%s", d, top, last, n, o
@@ -527,17 +578,18 @@ menu_draw() {
 }
 
 menu_restore() {
-    stty "$old_stty" < /dev/tty
+    IN_MENU=0
+    stty "$old_stty" < /dev/tty 2>/dev/null
     tput cnorm 2>/dev/null; tput rmcup 2>/dev/null
 }
 
 # menu OUT -> write the chosen plan rows to OUT, return 1 on quit or none
 menu() {
     n=$(wc -l < "$PLAN" | tr -d ' ')
-    sel=$(awk -F'\t' '{ printf "%s", ($5 == "run" ? 0 : 1) }' "$PLAN")
+    sel=$(awk -F'\t' '{ printf "%s", ($5 ~ /^cmd_/ ? 0 : 1) }' "$PLAN")
     cur=1; top=1
-    old_stty=$(stty -g < /dev/tty)
-    trap 'menu_restore; exit 130' INT TERM
+    old_stty=$(stty -g < /dev/tty) || return 1
+    IN_MENU=1
     stty -icanon -echo min 1 time 0 < /dev/tty
     tput smcup 2>/dev/null; tput civis 2>/dev/null
     while :; do
@@ -550,12 +602,15 @@ menu() {
             up) [ "$cur" -gt 1 ] && cur=$((cur - 1)) ;;
             down) [ "$cur" -lt "$n" ] && cur=$((cur + 1)) ;;
             space) sel=$(printf '%s' "$sel" | awk -v i="$cur" '{ printf "%s%s%s", substr($0, 1, i - 1), (substr($0, i, 1) == "1" ? 0 : 1), substr($0, i + 1) }') ;;
-            all) case "$sel" in *0*) sel=$(printf '%s' "$sel" | tr 0 1) ;; *) sel=$(printf '%s' "$sel" | tr 1 0) ;; esac ;;
+            # all flips only what sweep can delete itself, never the commands
+            all) sel=$(awk -F'\t' -v sel="$sel" '
+                    { safe[NR] = $5 !~ /^cmd_/; if (safe[NR] && substr(sel, NR, 1) == "0") off = 1 }
+                    END { for (i = 1; i <= NR; i++) printf "%s", safe[i] ? (off ? 1 : 0) : substr(sel, i, 1) }' "$PLAN") ;;
             enter) break ;;
-            quit) menu_restore; trap - INT TERM; return 1 ;;
+            quit) menu_restore; return 1 ;;
         esac
     done
-    menu_restore; trap - INT TERM
+    menu_restore
     awk -v sel="$sel" 'substr(sel, NR, 1) == "1"' "$PLAN" > "$1"
     [ -s "$1" ]
 }
@@ -634,17 +689,18 @@ find_wrappers() {
     depth=$1; shift
     find "$@" -maxdepth "$depth" \
         \( -name node_modules -o -name .git -o -name build -o -name .gradle -o -name Pods \) -prune \
-        -o -name gradle-wrapper.properties -print 2>/dev/null
+        -o -name gradle-wrapper.properties -print0 2>/dev/null
 }
 
 # find_gradle_configs DEPTH DIR... -> build scripts, version catalogs and
-# properties, where an ndkVersion can be pinned
+# properties and convention plugins, where an ndkVersion can be pinned
 find_gradle_configs() {
     depth=$1; shift
     find "$@" -maxdepth "$depth" \
         \( -name node_modules -o -name .git -o -name build -o -name .gradle -o -name Pods \) -prune \
-        -o -type f \( -name '*.gradle' -o -name '*.gradle.kts' -o -name '*.toml' -o -name '*.properties' \) \
-        -print 2>/dev/null
+        -o -type f \( -name '*.gradle' -o -name '*.gradle.kts' -o -name '*.toml' -o -name '*.properties' \
+        -o -path '*/buildSrc/*.kt' -o -path '*/build-logic/*.kt' \) \
+        -print0 2>/dev/null
 }
 
 # a Gradle version is "in use" when a wrapper in one of the roots asks for it
@@ -654,7 +710,7 @@ REFERENCED=$(
         while IFS= read -r wt; do
             find_wrappers 4 "$wt"
         done < "$WORKTREE_LIST"
-    } | xargs grep -h '^distributionUrl' 2>/dev/null |
+    } | xargs -0 grep -h "^distributionUrl" 2>/dev/null |
         sed -E 's#.*gradle-([0-9]+(\.[0-9]+)+)-(bin|all)\.zip.*#\1#' | sort -u | tr '\n' ' '
 )
 # a daemon that is running right now is in use even if its wrapper is gone
@@ -775,9 +831,9 @@ if [ -d "$ANDROID_SDK/ndk" ] && [ -n "$(printf '%s' "$REFERENCED" | tr -d ' ')" 
             while IFS= read -r wt; do
                 find_gradle_configs 4 "$wt"
             done < "$WORKTREE_LIST"
-        } | xargs grep -ohE '[0-9]+\.[0-9]+\.[0-9]{7,}' 2>/dev/null | sort -u | tr '\n' ' '
+        } | xargs -0 grep -ohE '[0-9]+\.[0-9]+\.[0-9]{7,}' 2>/dev/null | sort -u | tr '\n' ' '
     )
-    newest=$(ls -d "$ANDROID_SDK"/ndk/[0-9]* 2>/dev/null | sort -V | tail -1)
+    newest=$(newest_dir "$ANDROID_SDK"/ndk/[0-9]*)
     for d in "$ANDROID_SDK"/ndk/[0-9]*; do
         [ -d "$d" ] && [ "$d" != "$newest" ] || continue
         case " $NDK_PINNED " in *" ${d##*/} "*) continue ;; esac
@@ -805,7 +861,7 @@ report "$HOME/.cargo/registry/cache" "cargo registry cache"
 section "ide caches"
 # caches left behind by IDE versions a newer install has replaced
 for family in Google/AndroidStudio JetBrains/IntelliJIdea; do
-    newest=$(ls -d "$HOME/Library/Caches/$family"[0-9]* 2>/dev/null | sort -V | tail -1)
+    newest=$(newest_dir "$HOME/Library/Caches/$family"[0-9]*)
     for d in "$HOME/Library/Caches/$family"[0-9]*; do
         [ -d "$d" ] && [ "$d" != "$newest" ] || continue
         report "$d" "${d##*/} cache" "replaced by ${newest##*/}"
@@ -879,18 +935,19 @@ if [ -d "$SDK" ]; then
         [ "$used" = 1 ] && continue
         size=$(kb "$img")
         [ "${size:-0}" -ge 1024 ] || continue
-        cmd "$size" "system image $rel" "sdkmanager --uninstall \"system-images;$(echo "$rel" | tr '/' ';')\""
+        pkg="system-images;$(printf '%s' "$rel" | tr '/' ';')"
+        cmd_exec "$size" "system image $rel" "sdkmanager --uninstall \"$pkg\"" cmd_sdk "$pkg"
     done
 fi
 for vol in /Volumes/*; do
     mount | grep -q "on $vol (.*read-only" || continue
-    cmd "$(kb "$vol")" "mounted image ${vol##*/}" "hdiutil detach '$vol'"
+    cmd_exec "$(kb "$vol")" "mounted image ${vol##*/}" "hdiutil detach \"$vol\"" cmd_detach "$vol"
 done
 section ""
 
 # --- Summary and delete ------------------------------------------------------
 SAFE="$TMP/safe"
-awk -F'\t' '$5 != "run"' "$PLAN" > "$SAFE"
+awk -F'\t' '$5 !~ /^cmd_/' "$PLAN" > "$SAFE"
 count=$(wc -l < "$SAFE" | tr -d ' ')
 total=$(awk -F'\t' '{ t += $1 } END { print t + 0 }' "$SAFE")
 echo
@@ -920,7 +977,7 @@ case "$MODE" in
         n=$(wc -l < "$TODO" | tr -d ' ')
         t=$(awk -F'\t' '{ t += $1 } END { print t + 0 }' "$TODO")
         printf '\n%sabout to clean%s\n' "$BOLD" "$OFF"
-        awk -F'\t' '{ if ($5 == "run") print "cmd\t" $1 "\t" $3 "\t" $6; else print "del\t" $1 "\t" $3 "\t" $2 }' "$TODO" > "$BUF"
+        awk -F'\t' '{ if ($5 ~ /^cmd_/) print "cmd\t" $1 "\t" $3 "\t" $4; else print "del\t" $1 "\t" $3 "\t" $2 }' "$TODO" > "$BUF"
         render "$BUF"
         printf '\nclean %s items, %s? [y/N] ' "$n" "$(fmt_kb "$t")"
         read -r ans < /dev/tty || ans=n
