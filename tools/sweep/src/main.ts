@@ -1,0 +1,113 @@
+// sweep: reclaim disk space, explore disk usage, uninstall apps and run maintenance.
+import { type CleanOptions, defaultCleanOptions } from "./clean.ts"
+import { reportClean } from "./report.ts"
+import { killChildren, removeScratch } from "./sys.ts"
+import { runUi, type Tab } from "./ui/app.ts"
+
+const HELP = `sweep - reclaim disk space on macOS
+
+  sweep                       open the clean tab: scan, then pick what to delete
+  sweep analyze [PATH]        explore disk usage under PATH (default ~), trash picks
+  sweep uninstall             remove apps with their leftovers
+  sweep optimize              run maintenance tasks (DNS, Launch Services, Spotlight...)
+
+Clean options (sweep [clean] ...):
+  --dry-run                   report only, deletes nothing (default when piped)
+  --apply                     delete everything the scan lists, no questions
+  --older-than N              only touch paths untouched for N days (default 14)
+  --root DIR                  add a project root to scan (repeatable)
+  --all                       include recent artifacts, but not worktrees
+  --builds                    include recent build output and Gradle caches
+  --build-cache[=N]           Gradle build cache entries unused for N days (default: all)
+  --downloads                 include old installers from ~/Downloads
+  --containers                also scan sandboxed app caches (slow)
+
+In the app, 1-4 switch tabs. Clean and uninstall rows start picked, commands
+under "run these yourself" start unpicked and run on the terminal after the
+screen closes, so sudo can ask for a password. Analyze and uninstall move
+things to the Trash. Every removal is logged to ~/.local/state/sweep/history.log.
+
+Worktrees under ~/.t3, ~/.herdr, ~/.claude, ~/.codex and ~/.local/share/opencode
+are scanned too. Clean ones whose commits are on a branch can go. On GitHub the
+latest commit must be a PR head: merged or closed goes now, ready for review
+after --older-than days, drafts stay. $TMPDIR entries and Chrome's leftover app
+copies go once untouched for 4 hours and not open in any process, Claude
+session temp once idle for a day. Build output keeps the age cutoff unless
+--builds is passed, so run that when no build is in progress.`
+
+function fail(message: string): never {
+  process.stderr.write(`sweep: ${message}\n`)
+  process.exit(1)
+}
+
+function number(value: string | undefined, flag: string): number {
+  if (value === undefined || !/^[0-9]+$/.test(value)) fail(`${flag} needs a number`)
+  return parseInt(value, 10)
+}
+
+async function main(): Promise<number> {
+  const args = process.argv.slice(2)
+  let tab: Tab = "clean"
+  if (args[0] === "clean" || args[0] === "analyze" || args[0] === "uninstall" || args[0] === "optimize") {
+    tab = args.shift() as Tab
+  }
+  const options: CleanOptions = defaultCleanOptions()
+  let mode = "auto"
+  let analyzePath = ""
+  while (args.length > 0) {
+    const arg = args.shift()!
+    if (arg === "-h" || arg === "--help") {
+      console.log(HELP)
+      return 0
+    } else if (arg === "--apply") {
+      mode = "apply"
+    } else if (arg === "--dry-run") {
+      mode = "dry"
+    } else if (arg === "--all") {
+      options.all = true
+      options.days = 0
+    } else if (arg === "--builds") {
+      options.builds = true
+    } else if (arg === "--build-cache") {
+      options.buildCache = true
+      options.bcDays = 0
+    } else if (arg.startsWith("--build-cache=")) {
+      options.buildCache = true
+      options.bcDays = number(arg.slice(14), "--build-cache=")
+    } else if (arg === "--downloads") {
+      options.downloads = true
+    } else if (arg === "--containers") {
+      options.containers = true
+    } else if (arg === "--older-than" || arg.startsWith("--older-than=")) {
+      const value = arg.includes("=") ? arg.slice(13) : args.shift()
+      options.days = number(value, "--older-than")
+      options.wtDays = options.days
+    } else if (arg === "--root" || arg.startsWith("--root=")) {
+      const value = arg.includes("=") ? arg.slice(7) : args.shift()
+      if (!value) fail("--root needs a directory")
+      options.roots.push(value)
+    } else if (tab === "analyze" && !arg.startsWith("-") && analyzePath === "") {
+      analyzePath = arg
+    } else {
+      fail(`unknown option: ${arg} (try --help)`)
+    }
+  }
+
+  const terminal = process.stdin.isTTY === true && process.stdout.isTTY === true
+  if (mode === "auto") mode = terminal ? "pick" : "dry"
+  if (tab === "clean" && mode !== "pick") {
+    await reportClean(options, mode === "apply")
+    return 0
+  }
+  if (!terminal) fail(`${tab} needs a terminal`)
+  return runUi(tab, options, analyzePath)
+}
+
+let code = 1
+try {
+  code = await main()
+} finally {
+  killChildren()
+  removeScratch()
+}
+process.exit(code)

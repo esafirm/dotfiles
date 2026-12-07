@@ -1,0 +1,772 @@
+// The clean scan: caches, logs, temp, build output and worktrees that can go.
+//
+// Everything it deletes regenerates: app and toolchain caches, NDKs no
+// project pins, logs, temporary files, Trash and build output. Source, config,
+// credentials, backups and system images are never touched; those show up
+// under "run these yourself" with the command to remove them.
+import { installerArgs } from "./apply.ts"
+import { type Action, addItem, type Store } from "./model.ts"
+import {
+  base,
+  canRead,
+  children,
+  daysAgo,
+  exists,
+  HOME,
+  isDir,
+  isDirFollow,
+  isFile,
+  isLink,
+  isSocket,
+  kb,
+  kbMany,
+  kbWide,
+  lines,
+  ls,
+  type Marker,
+  marker,
+  mtime,
+  newestDir,
+  oddName,
+  parent,
+  pool,
+  readText,
+  realOr,
+  run,
+  scratchDir,
+  tilde,
+} from "./sys.ts"
+
+export interface CleanOptions {
+  days: number
+  wtDays: number
+  all: boolean
+  builds: boolean
+  buildCache: boolean
+  bcDays: number
+  downloads: boolean
+  containers: boolean
+  roots: string[]
+}
+
+export function defaultCleanOptions(): CleanOptions {
+  const options: CleanOptions = {
+    days: 14,
+    wtDays: 14,
+    all: false,
+    builds: false,
+    buildCache: false,
+    bcDays: 0,
+    downloads: false,
+    containers: false,
+    roots: [`${HOME}/Documents/bandlab`, `${HOME}/Documents/oss`, `${HOME}/AndroidStudioProjects`],
+  }
+  return options
+}
+
+const TEMP_HOURS = 4
+
+interface WorktreeRow {
+  removable: boolean
+  path: string
+  why: string
+  main: string
+}
+
+/** Runs `fn` over `inputs` n at a time and returns the results in input order. */
+async function ordered<T, R>(inputs: readonly T[], n: number, fn: (input: T) => Promise<R | null>): Promise<(R | null)[]> {
+  const results: (R | null)[] = []
+  for (let i = 0; i < inputs.length; i++) results.push(null)
+  const indexes: number[] = inputs.map((_, i) => i)
+  await pool(indexes, n, async (i) => {
+    results[i] = await fn(inputs[i]!)
+  })
+  return results
+}
+
+const visible = (name: string) => !name.startsWith(".")
+
+/** Scans everything and adds the rows to the store as it goes. */
+export async function scanClean(store: Store, options: CleanOptions) {
+  const now = Date.now()
+  const M = marker("marker", options.all ? now : daysAgo(options.days))
+  const WT = marker("wt-marker", daysAgo(options.wtDays))
+  const TEMP = marker("temp-marker", now - TEMP_HOURS * 3600000)
+  const SESSION = marker("session-marker", now - 24 * 3600000)
+  const BUILD = options.builds ? marker("build-marker", now) : M
+  let BC = BUILD
+  if (options.buildCache && !options.builds) {
+    BC = marker("bc-marker", options.bcDays === 0 ? now : daysAgo(options.bcDays))
+  }
+  const sdk = process.env["ANDROID_HOME"] || process.env["ANDROID_SDK_ROOT"] || `${HOME}/Library/Android/sdk`
+
+  let cur = ""
+  const section = (name: string) => {
+    cur = name
+    store.status = name
+    store.changed()
+  }
+  const note = (label: string, reason = "") => {
+    addItem(store, cur, { kind: "note", kb: 0, label, reason, detail: "", action: null })
+  }
+  const keep = (size: number, label: string, reason: string, detail = "") => {
+    addItem(store, cur, { kind: "keep", kb: size, label, reason, detail, action: null })
+  }
+  const plan = (size: number, label: string, reason: string, action: Action, detail: string) => {
+    if (oddName(label, detail)) {
+      note("skipped a path with a tab or newline in its name")
+      return
+    }
+    addItem(store, cur, { kind: "del", kb: size, label, reason, detail, action })
+  }
+  const cmd = (size: number, label: string, shown: string, argv: string[]) => {
+    if (oddName(label, shown)) {
+      note("skipped a path with a tab or newline in its name")
+      return
+    }
+    addItem(store, cur, { kind: "cmd", kb: size, label, reason: shown, detail: shown, action: { type: "cmd", argv } })
+  }
+
+  // --- Checks ------------------------------------------------------------------
+
+  const newerFile = async (dir: string, m: Marker) => {
+    const { out } = await run("find", [dir, "-type", "f", "-newer", m.path, "-print", "-quit"])
+    return out !== ""
+  }
+  // nothing inside is newer than the marker. A dir whose own mtime is newer can only keep more.
+  const stale = async (dir: string) => {
+    if (options.all) return true
+    if (mtime(dir) > M.ms) return false
+    return !(await newerFile(dir, M))
+  }
+  const staleBuild = async (dir: string) => {
+    if (options.all) return true
+    if (mtime(dir) > BUILD.ms) return false
+    return !(await newerFile(dir, BUILD))
+  }
+  // removing PATH when it holds 1M or more
+  const report = async (path: string, label: string, reason = "") => {
+    if (!exists(path)) return
+    const size = await kb(path)
+    if (size >= 1024) plan(size, label, reason, { type: "rm", path }, path)
+  }
+  // files older than the cutoff inside DIR
+  const reportFiles = async (dir: string, label: string) => {
+    if (!isDir(dir)) return
+    const { out } = await run("find", [dir, "-type", "f", "!", "-newer", M.path, "-exec", "du", "-sk", "{}", "+"])
+    const rows = lines(out)
+    const size = rows.reduce((sum, row) => sum + (parseInt(row, 10) || 0), 0)
+    if (rows.length > 0 && size >= 1024) {
+      plan(size, label, `${rows.length} files older than ${options.days}d`, { type: "old_files", dir, marker: M.path }, dir)
+    }
+  }
+  // caches expensive to rebuild, holding model downloads, or backups
+  const skipCacheName = (name: string) => {
+    if (name === "com.apple.Safari" || name.startsWith("com.apple.WebKit")) return false
+    if (name.startsWith("com.apple.") || ["CloudKit", "Homebrew", "Google", "models"].includes(name)) return true
+    const heavy = ["ms-playwright", "puppeteer", "huggingface", "ollama", "whisper", "torch", "lm-studio"]
+    if (heavy.some((prefix) => name.startsWith(prefix))) return true
+    return /[Bb]ackup/.test(name) || /\.(bundle|bak|old)$/.test(name)
+  }
+  // stale top-level entries in a cache dir
+  const sweepCacheRoot = async (root: string, reason: string) => {
+    const dirs = children(root, visible).filter((d) => isDirFollow(d) && !isLink(d) && !skipCacheName(base(d)))
+    const sizes = await ordered(dirs, 6, async (d) => ((await stale(d)) ? kb(d) : null))
+    dirs.forEach((d, i) => {
+      const size = sizes[i]
+      if (size !== null && size !== undefined && size >= 1024) plan(size, base(d), reason, { type: "rm", path: d }, d)
+    })
+  }
+
+  // every path a process has open or runs in, for the idle checks
+  let openPaths: string[] = []
+
+  // The candidates (each `depth` levels under base) where nothing changed
+  // since the marker, no socket lives (a running service) and no process has
+  // anything open.
+  const idleFilter = async (cands: string[], m: Marker, root: string, depth: number) => {
+    const busy = new Set<string>()
+    const prefix = root + "/"
+    const mark = (path: string) => {
+      if (!path.startsWith(prefix)) return
+      const parts = path.slice(prefix.length).split("/")
+      if (parts.length < depth) return
+      busy.add(prefix + parts.slice(0, depth).join("/"))
+    }
+    for (let i = 0; i < cands.length; i += 200) {
+      const batch = cands.slice(i, i + 200)
+      const { out } = await run("find", [...batch, "(", "-newer", m.path, "-o", "-type", "s", ")", "-print"])
+      lines(out).forEach(mark)
+    }
+    openPaths.forEach(mark)
+    return cands.filter((c) => !busy.has(c))
+  }
+
+  // idle top-level entries of $TMPDIR, grouped by the name before the first
+  // digit (47 apkSelect dirs are one row); small groups fold into "other"
+  const scanTemp = async () => {
+    const t = realOr((process.env["TMPDIR"] ?? "").replace(/\/$/, ""))
+    if (t === "" || !isDir(t)) return
+    const own = base(scratchDir())
+    const skip = [own, ".LINKS", ".AddressBookLocks", "ai-trash"]
+    const cands: string[] = []
+    for (const name of ls(t)) {
+      const e = `${t}/${name}`
+      if (skip.includes(name) || name.startsWith("com.apple.") || oddName(name)) continue
+      if (isLink(e) || isSocket(e) || mtime(e) > TEMP.ms) continue
+      cands.push(e)
+    }
+    if (cands.length === 0) return
+    const idle = await idleFilter(cands, TEMP, t, 1)
+    if (idle.length === 0) return
+    interface Group {
+      key: string
+      first: string
+      paths: string[]
+      size: number
+    }
+    const sizes = new Map<string, number>()
+    for (let i = 0; i < idle.length; i += 400) {
+      const { out } = await run("du", ["-sk", ...idle.slice(i, i + 400)])
+      for (const row of lines(out)) {
+        const tab = row.indexOf("\t")
+        sizes.set(row.slice(tab + 1), parseInt(row, 10) || 0)
+      }
+    }
+    const totals = new Map<string, number>()
+    const keyOf = (path: string) => base(path).replace(/[0-9].*/, "")
+    for (const path of idle) {
+      totals.set(keyOf(path), (totals.get(keyOf(path)) ?? 0) + (sizes.get(path) ?? 0))
+    }
+    const groups = new Map<string, Group>()
+    for (const path of idle) {
+      let key = keyOf(path)
+      if (key.length < 3 || (totals.get(key) ?? 0) < 10240) key = ""
+      let group = groups.get(key)
+      if (!group) {
+        group = { key, first: base(path), paths: [], size: 0 }
+        groups.set(key, group)
+      }
+      group.paths.push(path)
+      group.size += sizes.get(path) ?? 0
+    }
+    const list = [...groups.values()].filter((g) => g.key !== "")
+    const other = groups.get("")
+    if (other) list.push(other)
+    for (const g of list) {
+      if (g.size < 1024) continue
+      const label = g.key === "" ? "other temp entries" : g.paths.length === 1 ? g.first : `${g.key}*`
+      const reason = g.paths.length > 1 ? `${g.paths.length} entries, idle ${TEMP_HOURS}h` : `idle ${TEMP_HOURS}h`
+      plan(g.size, label, reason, { type: "rm_list", paths: g.paths, marker: TEMP.path }, g.paths.length === 1 ? g.paths[0]! : `${t}/${g.key}*`)
+    }
+  }
+
+  // Chromium browsers copy their app into <user dir>/X/<app>.code_sign_clone
+  // at launch and leave the copy behind when killed. The copies are APFS
+  // clones, so they can free much less than du says.
+  const scanClones = async () => {
+    const tmp = process.env["TMPDIR"]
+    if (!tmp) return
+    const x = realOr(`${tmp.replace(/\/$/, "")}/../X`)
+    if (x === "") return
+    for (const c of children(x, (name) => name.endsWith(".code_sign_clone"))) {
+      if (!isDir(c)) continue
+      const app = base(c).replace(/\.code_sign_clone$/, "")
+      const cands = children(c, (name) => name.startsWith("code_sign_clone.")).filter(
+        (d) => isDir(d) && mtime(d) <= TEMP.ms,
+      )
+      if (cands.length === 0) continue
+      const idle = await idleFilter(cands, TEMP, c, 1)
+      if (idle.length === 0) continue
+      plan(await kbMany(idle), `${app} app copies`, `${idle.length} left over, clones may free less`, { type: "rm_list", paths: idle, marker: TEMP.path }, c)
+    }
+  }
+
+  // Claude Code keeps each session's scratchpad in /private/tmp/claude-UID/PROJECT/SESSION.
+  // Sessions idle for a day that no process has open can go, one row per project.
+  const scanAgentTmp = async () => {
+    const uid = (await run("id", ["-u"])).out.trim()
+    const root = realOr(process.env["SWEEP_AGENT_TMP"] || `/private/tmp/claude-${uid}`)
+    if (root === "") return
+    const cands: string[] = []
+    for (const project of children(root, visible)) {
+      for (const s of children(project, visible)) {
+        if (isDir(s) && !oddName(s) && mtime(s) <= SESSION.ms) cands.push(s)
+      }
+    }
+    if (cands.length === 0) return
+    const idle = await idleFilter(cands, SESSION, root, 2)
+    const byProject = new Map<string, string[]>()
+    for (const s of idle) {
+      const project = base(parent(s))
+      const list = byProject.get(project) ?? []
+      list.push(s)
+      byProject.set(project, list)
+    }
+    const dashed = HOME.replace(/[/.]/g, "-")
+    for (const [project, list] of byProject) {
+      const size = await kbMany(list)
+      if (size < 10240) continue
+      const name = project.startsWith(dashed + "-") ? project.slice(dashed.length + 1) : project
+      plan(size, `claude tmp ${name}`, `${list.length} sessions, idle 1d`, { type: "rm_list", paths: list, marker: SESSION.path }, `${root}/${project}`)
+    }
+  }
+
+  // --- Worktrees -----------------------------------------------------------------
+  // Clean ones whose commits are on a branch can go. On GitHub the latest
+  // commit must be a PR head: merged or closed goes now, ready for review after
+  // --older-than days, drafts stay.
+
+  let ghMissing: boolean | null = null
+
+  const prCheck = async (wt: string, head: string) => {
+    const result = { keep: false, note: "", done: false }
+    const url = (await run("git", ["-C", wt, "remote", "get-url", "origin"])).out.trim()
+    if (!/github\.com[:/]/.test(url)) return result
+    if (ghMissing === null) ghMissing = (await run("gh", ["--version"])).code === 127
+    if (ghMissing) return { keep: true, note: "gh not installed", done: false }
+    const repo = url.replace(/^.*github\.com[:/]/, "").replace(/\.git$/, "").replace(/\/$/, "")
+    const jq = `[.[] | select(.head.sha == "${head}")][0] | select(. != null) | "\\(.number) \\(.state) \\(.draft) \\(.merged_at != null)"`
+    const { code, out } = await run("gh", ["api", `repos/${repo}/commits/${head}/pulls`, "--jq", jq])
+    if (code !== 0) return { keep: true, note: "PR lookup failed, latest commit may not be pushed", done: false }
+    if (out.trim() === "") return { keep: true, note: "latest commit is not the head of a PR", done: false }
+    const [number, state, draft, merged] = out.trim().split(" ")
+    if (merged === "true") return { keep: false, note: `PR #${number} merged`, done: true }
+    if (state === "closed") return { keep: false, note: `PR #${number} closed`, done: true }
+    if (draft === "true") return { keep: true, note: `PR #${number} is a draft`, done: false }
+    return { keep: false, note: `PR #${number} open, ready for review`, done: false }
+  }
+
+  // checkout files, commits and the index, ignoring --all
+  const staleWorktree = async (wt: string) => {
+    const files = await run("find", [wt, "-type", "f", "!", "-name", ".git", "-newer", WT.path, "-print", "-quit"])
+    if (files.code !== 0 || files.out !== "") return false
+    const commit = await run("git", ["-C", wt, "log", "-1", `--since=${options.wtDays} days ago`, "--format=%H"])
+    if (commit.code !== 0 || commit.out.trim() !== "") return false
+    const gitdir = await run("git", ["-C", wt, "rev-parse", "--absolute-git-dir"])
+    if (gitdir.code !== 0) return false
+    const meta = await run("find", [gitdir.out.trim(), "-maxdepth", "1", "-type", "f", "(", "-name", "index", "-o", "-name", "HEAD", ")", "-newer", WT.path, "-print", "-quit"])
+    return meta.code === 0 && meta.out === ""
+  }
+
+  const verdict = async (wt: string): Promise<WorktreeRow> => {
+    const row: WorktreeRow = { removable: false, path: wt, why: "", main: "" }
+    const list = await run("git", ["-C", wt, "worktree", "list", "--porcelain"])
+    row.main = (lines(list.out).find((line) => line.startsWith("worktree ")) ?? "").slice(9)
+    const mainReal = row.main !== "" && isDir(row.main) ? realOr(row.main) : ""
+    if (mainReal === "" || mainReal === wt) {
+      row.why = "main checkout"
+      return row
+    }
+    const status = await run("git", ["--no-optional-locks", "-C", wt, "status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=none"])
+    if (status.code !== 0) {
+      row.why = "git status failed"
+      return row
+    }
+    const dirty = lines(status.out).length
+    if (dirty > 0) {
+      row.why = `${dirty} uncommitted changes`
+      return row
+    }
+    const head = await run("git", ["-C", wt, "rev-parse", "HEAD"])
+    if (head.code !== 0) {
+      row.why = "git failed"
+      return row
+    }
+    const sha = head.out.trim()
+    const refs = await run("git", ["-C", wt, "for-each-ref", "--contains", sha, "--count=1", "refs/heads", "refs/tags", "--format=%(refname)"])
+    if (refs.out.trim() === "") {
+      row.why = "commits not on a branch"
+      return row
+    }
+    const pr = await prCheck(wt, sha)
+    if (pr.keep) {
+      row.why = pr.note
+      return row
+    }
+    if (pr.done) {
+      row.why = pr.note
+      row.removable = true
+      return row
+    }
+    if (!(await staleWorktree(wt))) {
+      row.why = `${pr.note ? pr.note + ", " : ""}used in the last ${options.wtDays}d`
+      return row
+    }
+    row.why = `${pr.note || "clean"}, untouched ${options.wtDays}d`
+    row.removable = true
+    return row
+  }
+
+  // exact, unlocked linked worktrees under the agent bases
+  const discoverWorktrees = async () => {
+    const bases = [".t3/worktrees", ".herdr/worktrees", ".claude/worktrees", ".codex/worktrees", ".local/share/opencode/worktree", ".local/share/opencode/worktrees"]
+    const cands: string[] = []
+    for (const b of bases) {
+      for (const wt of children(`${HOME}/${b}`, visible)) {
+        if (!isDirFollow(wt)) continue
+        cands.push(wt)
+        cands.push(...children(wt, visible).filter(isDirFollow))
+      }
+    }
+    const found = await ordered(cands, 8, async (wt) => {
+      const { code, out } = await run("git", ["-C", wt, "rev-parse", "--show-toplevel", "--absolute-git-dir"])
+      if (code !== 0) return null
+      const [top, gitdir] = lines(out)
+      const real = realOr(wt)
+      if (real === "" || real !== realOr(top ?? "")) return null
+      if (exists(`${gitdir}/locked`)) return null
+      return real
+    })
+    return [...new Set(found.filter((wt): wt is string => wt !== null))].sort()
+  }
+
+  // --- Scan --------------------------------------------------------------------
+
+  store.scanning = true
+  store.status = "worktrees and their PRs"
+  store.changed()
+
+  // Verdicts come first, so the Gradle and build output scans skip trees that
+  // may go away. Only removable trees get a size, in the background: du over a
+  // big checkout takes seconds.
+  const worktreeRows = await ordered(await discoverWorktrees(), 8, (wt) => verdict(wt))
+  const wtRows = worktreeRows.filter((row): row is WorktreeRow => row !== null)
+  const keptTrees = wtRows.filter((row) => !row.removable).map((row) => row.path)
+  const wtSizes = ordered(wtRows, 4, async (row) => (row.removable ? kb(row.path) : 0))
+
+  section("system caches")
+  await sweepCacheRoot(`${HOME}/Library/Caches`, "app cache")
+  // Google holds Chrome and Android Studio side by side, so split it per app
+  await sweepCacheRoot(`${HOME}/Library/Caches/Google`, "app cache")
+  await sweepCacheRoot(`${HOME}/.cache`, "user cache")
+  if (options.containers) {
+    for (const c of children(`${HOME}/Library/Containers`, visible)) {
+      const name = base(c)
+      if (name.startsWith("com.apple.") || name.startsWith("com.docker.")) continue
+      const cache = `${c}/Data/Library/Caches`
+      if (!isDirFollow(cache) || isLink(cache) || !(await stale(cache))) continue
+      await report(cache, name, "container cache")
+    }
+  } else {
+    note("sandboxed app caches skipped", "(--containers to include, slow)")
+  }
+
+  section("logs and temp")
+  await reportFiles(`${HOME}/Library/Logs`, "user logs")
+  openPaths = lines((await run("lsof", ["-nP", "-Fn"])).out)
+    .filter((line) => line.startsWith("n"))
+    .map((line) => line.slice(1))
+  await scanTemp()
+  await scanClones()
+  await scanAgentTmp()
+
+  section("trash and downloads")
+  const trashDir = `${HOME}/.Trash`
+  if (isDir(trashDir)) {
+    if (canRead(trashDir)) {
+      for (const item of children(trashDir)) {
+        plan(await kb(item), base(item), "in Trash", { type: "rm", path: item }, item)
+      }
+    } else {
+      note("Trash not readable", "(grant Full Disk Access to your terminal)")
+    }
+  }
+  const downloads = `${HOME}/Downloads`
+  if (isDir(downloads)) {
+    const rows = lines((await run("find", [...installerArgs(downloads, M.path), "-exec", "du", "-sk", "{}", "+"])).out)
+    if (rows.length > 0) {
+      const size = rows.reduce((sum, row) => sum + (parseInt(row, 10) || 0), 0)
+      if (options.downloads) {
+        plan(size, "old installers in Downloads", `${rows.length} files`, { type: "installers", dir: downloads, marker: M.path }, downloads)
+      } else {
+        keep(size, "old installers in Downloads", `${rows.length} files, sweep --downloads`)
+      }
+    }
+  }
+
+  section("gradle")
+  // One find per root fills the lists the gradle, project and android scans
+  // read. Files: build scripts, catalogs, properties and convention plugins.
+  // Dirs: build and .gradle up to depth 4, build dirs under src/ left out.
+  const projFiles: string[] = []
+  const projDirs: string[] = []
+  const walks = [
+    ...[...new Set(options.roots.map((root) => realOr(root)).filter((root) => root !== ""))].map((root) => ({ root, depth: 7 })),
+    ...keptTrees.map((root) => ({ root, depth: 4 })),
+  ].filter((walk) => isDirFollow(walk.root))
+  const walked = await ordered(walks, 4, async (walk) => {
+    const args = [
+      walk.root, "-mindepth", "1", "-maxdepth", String(walk.depth),
+      "(", "-name", "node_modules", "-o", "-name", ".git", "-o", "-name", "Pods", ")", "-prune",
+      "-o", "-type", "d", "(", "-name", "build", "-o", "-name", ".gradle", ")", "-prune", "-print",
+      "-o", "-type", "f", "(", "-name", "*.gradle", "-o", "-name", "*.gradle.kts", "-o", "-name", "*.toml",
+      "-o", "-name", "*.properties", "-o", "-path", "*/buildSrc/*.kt", "-o", "-path", "*/build-logic/*.kt", ")", "-print",
+    ]
+    return { root: walk.root, found: lines((await run("find", args)).out) }
+  })
+  for (const walk of walked) {
+    if (walk === null) continue
+    for (const path of walk.found) {
+      const rel = path.slice(walk.root.length + 1)
+      const parts = rel.split("/")
+      const name = parts[parts.length - 1]
+      if (name === "build" || name === ".gradle") {
+        if (parts.length <= 4 && !(name === "build" && /(^|\/)src\//.test(rel))) projDirs.push(path)
+      } else {
+        projFiles.push(path)
+      }
+    }
+  }
+
+  // a Gradle version is "in use" when a wrapper in one of the roots asks for it
+  const referenced = new Set<string>()
+  for (const path of projFiles.filter((p) => p.endsWith("/gradle-wrapper.properties"))) {
+    for (const line of readText(path).split("\n")) {
+      const match = /^distributionUrl.*gradle-([0-9]+(?:\.[0-9]+)+)-(?:bin|all)\.zip/.exec(line)
+      if (match) referenced.add(match[1]!)
+    }
+  }
+  // a daemon running now is in use even if its wrapper is gone
+  const running = new Set<string>()
+  for (const match of (await run("ps", ["-axo", "command"])).out.matchAll(/GradleDaemon ([0-9]+(?:\.[0-9]+)+)/g)) {
+    running.add(match[1]!)
+  }
+  const digits = (name: string) => /^[0-9]/.test(name)
+
+  if (referenced.size === 0) {
+    note("no gradle-wrapper.properties under the roots, skipped", "(pass --root to point at your projects)")
+  } else {
+    for (const d of children(`${HOME}/.gradle/caches`, digits)) {
+      const v = base(d)
+      if (!isDir(d) || referenced.has(v)) continue
+      const size = await kbWide(d)
+      if (running.has(v)) {
+        keep(size, `gradle ${v} cache`, "a daemon uses it, gradlew --stop", d)
+      } else if (size >= 1024) {
+        plan(size, `gradle ${v} cache`, "no project uses it", { type: "rm", path: d }, d)
+      }
+    }
+    for (const d of children(`${HOME}/.gradle/wrapper/dists`, (name) => name.startsWith("gradle-"))) {
+      const v = base(d).replace(/^gradle-/, "").replace(/-(bin|all)$/, "")
+      if (!isDir(d) || referenced.has(v)) continue
+      if (running.has(v)) {
+        keep(await kb(d), `gradle ${v} distribution`, "a daemon uses it, gradlew --stop", d)
+      } else {
+        await report(d, `gradle ${v} distribution`, "no project uses it")
+      }
+    }
+    // build cache entries past the cutoff. Gradle touches an entry each time it
+    // is used, so mtime is "last used".
+    const bc = `${HOME}/.gradle/caches/build-cache-1`
+    if (isDir(bc)) {
+      const cutoff = Math.floor(BC.ms / 1000)
+      let n = 0
+      let old = 0
+      let recent = 0
+      // stat runs 8 wide in the background: 200k+ entries through lstat here would hold the
+      // screen for over 10s (each call costs ~60µs in the compiled runtime)
+      const files = lines((await run("find", [bc, "-type", "f"])).out)
+      const batches: string[][] = []
+      for (let i = 0; i < files.length; i += 2000) batches.push(files.slice(i, i + 2000))
+      await pool(batches, 8, async (batch) => {
+        for (const row of lines((await run("stat", ["-f", "%m %b", ...batch])).out)) {
+          const space = row.indexOf(" ")
+          const mtime = parseInt(row.slice(0, space), 10) || 0
+          const blocks = parseInt(row.slice(space + 1), 10) || 0
+          if (mtime <= cutoff) {
+            n++
+            old += blocks / 2
+          } else {
+            recent += blocks / 2
+          }
+        }
+      })
+      if (n > 0) plan(old, "build cache entries", `${n} files past the cutoff`, { type: "build_cache", dir: bc, marker: BC.path }, bc)
+      if (recent >= 1048576) keep(recent, "build cache, recent entries", "sweep --build-cache", bc)
+    }
+    // downloaded JDK archives are redundant once Gradle extracted them
+    const jdks = `${HOME}/.gradle/jdks`
+    const archives = children(jdks, (name) => name.endsWith(".tar.gz") || name.endsWith(".zip")).filter(isFile)
+    if (archives.length > 0) {
+      plan(await kbMany(archives), "jdk archives", `${archives.length} files, already extracted`, { type: "jdk_archives", dir: jdks }, jdks)
+    }
+    for (const d of children(`${HOME}/.gradle/daemon`, digits)) {
+      const v = base(d)
+      if (!isDir(d) || referenced.has(v)) continue
+      if (await staleBuild(d)) await report(d, `gradle ${v} daemon logs`)
+    }
+  }
+
+  section("project artifacts")
+  interface Found {
+    path: string
+    size: number
+    reason: string
+  }
+  const projectRows = await ordered(projDirs, 6, async (d): Promise<Found[]> => {
+    const found: Found[] = []
+    if (d.endsWith("/.gradle")) {
+      for (const sub of children(d, (name) => name === "configuration-cache" || digits(name))) {
+        if (!isDir(sub) || referenced.has(base(sub)) || !(await staleBuild(sub))) continue
+        const size = await kb(sub)
+        if (size >= 10240) found.push({ path: sub, size, reason: "project cache" })
+      }
+      return found
+    }
+    // cheap recency check first: most build dirs are recent and stop here
+    if (!(await staleBuild(d))) return found
+    // never delete a checkout, even one named build
+    if (exists(`${d}/.git`)) return found
+    if ((await run("find", [d, "-maxdepth", "2", "-name", ".git", "-print", "-quit"])).out !== "") return found
+    const size = await kb(d)
+    if (size >= 10240) found.push({ path: d, size, reason: "build output" })
+    return found
+  })
+  for (const rows of projectRows) {
+    for (const row of rows ?? []) {
+      plan(row.size, tilde(row.path), row.reason, { type: "rm", path: row.path }, row.path)
+    }
+  }
+
+  section("android")
+  for (const avd of children(`${HOME}/.android/avd`, (name) => name.endsWith(".avd"))) {
+    const d = `${avd}/snapshots`
+    if (isDir(d) && (await staleBuild(d))) await report(d, tilde(d), "cold boot recreates it")
+  }
+  await report(`${HOME}/.android/cache`, "android sdk temp cache")
+  // NDK versions no project pins. AGP downloads a missing NDK on the next
+  // build, so the newest one stays as a fallback.
+  if (isDir(`${sdk}/ndk`) && referenced.size > 0) {
+    const pinned = new Set<string>()
+    for (const path of projFiles) {
+      for (const match of readText(path).matchAll(/[0-9]+\.[0-9]+\.[0-9]{7,}/g)) pinned.add(match[0])
+    }
+    const ndks = children(`${sdk}/ndk`, digits)
+    const newest = newestDir(ndks)
+    for (const d of ndks) {
+      if (!isDir(d) || d === newest || pinned.has(base(d))) continue
+      if (await stale(d)) await report(d, `ndk ${base(d)}`, `no project pins it, newest is ${base(newest)}`)
+    }
+  }
+
+  section("toolchains")
+  await report(`${HOME}/Library/Developer/Xcode/DerivedData`, "Xcode DerivedData")
+  await report(`${HOME}/.lldb/module_cache`, "LLDB module cache")
+  for (const d of children(`${HOME}/Library/Developer/Xcode/iOS DeviceSupport`, visible)) {
+    if (isDir(d) && (await staleBuild(d))) await report(d, `Xcode device support ${base(d)}`)
+  }
+  await report(`${HOME}/Library/Developer/CoreSimulator/Caches`, "CoreSimulator caches")
+  await report(`${HOME}/.npm/_cacache`, "npm cache")
+  await report(`${HOME}/.bun/install/cache`, "bun install cache")
+  await report(`${HOME}/go/pkg/mod/cache/download`, "go module downloads")
+  await report(`${HOME}/.cargo/registry/cache`, "cargo registry cache")
+
+  section("ide caches")
+  // caches left behind by IDE versions a newer install replaced
+  for (const [dir, prefix] of [["Google", "AndroidStudio"], ["JetBrains", "IntelliJIdea"]]) {
+    const caches = children(`${HOME}/Library/Caches/${dir}`, (name) => name.startsWith(prefix!) && /^[0-9]/.test(name.slice(prefix!.length)))
+    const newest = newestDir(caches)
+    for (const d of caches) {
+      if (isDir(d) && d !== newest) await report(d, `${base(d)} cache`, `replaced by ${base(newest)}`)
+    }
+  }
+  // Toolbox keeps installers and the previous IDE builds for rollback
+  await report(`${HOME}/Library/Caches/JetBrains/Toolbox/download`, "toolbox downloads")
+  await report(`${HOME}/Library/Caches/JetBrains/Toolbox/backup`, "toolbox rollback backups")
+
+  section("agent caches")
+  await sweepCacheRoot(`${HOME}/.codex/cache`, "codex cache")
+  if (isDir(`${HOME}/.claude/cache`) && (await stale(`${HOME}/.claude/cache`))) {
+    await report(`${HOME}/.claude/cache`, "claude cache")
+  }
+  await sweepCacheRoot(`${HOME}/.t3/caches`, "t3 cache")
+  await reportFiles(`${HOME}/.local/share/opencode/log`, "opencode logs")
+  if (isDir(`${HOME}/.local/share/opencode/snapshot`)) {
+    keep(await kb(`${HOME}/.local/share/opencode/snapshot`), "opencode snapshots", "used for revert")
+  }
+  if (isDir(`${HOME}/.codex/packages`)) {
+    keep(await kb(`${HOME}/.codex/packages`), "codex packages", "installed runtime")
+  }
+
+  section("worktrees")
+  if (wtRows.length === 0) {
+    note("no agent worktrees found")
+  } else {
+    const sizes = await wtSizes
+    wtRows.forEach((row, i) => {
+      const size = sizes[i] ?? 0
+      if (row.removable) {
+        plan(size, tilde(row.path), row.why, { type: "worktree", main: row.main, path: row.path }, row.path)
+      } else {
+        keep(size, tilde(row.path), row.why, row.path)
+      }
+    })
+  }
+
+  section("run these yourself")
+  if (isDir(`${HOME}/Library/Caches/Homebrew`)) {
+    cmd(await kb(`${HOME}/Library/Caches/Homebrew`), "homebrew downloads", "brew cleanup --prune=all -s", ["brew", "cleanup", "--prune=all", "-s"])
+  }
+  const heavy = [".cache/huggingface", ".cache/whisper", ".cache/torch", ".cache/lm-studio", ".ollama/models", "Library/Caches/ms-playwright", "Library/Caches/puppeteer"]
+  for (const rel of heavy) {
+    const d = `${HOME}/${rel}`
+    if (isDir(d)) keep(await kb(d), tilde(d), "expensive to download again", d)
+  }
+  if ((await run("docker", ["--version"])).code !== 127) {
+    cmd(0, "docker images and volumes", "docker system prune -af --volumes", ["docker", "system", "prune", "-af", "--volumes"])
+  }
+  const byHand = [
+    ["Library/Application Support/MobileSync/Backup", "iOS backups"],
+    ["Library/Containers/com.apple.mail/Data/Library/Mail Downloads", "Mail downloads"],
+    ["Library/Developer/Xcode/Archives", "Xcode archives"],
+  ]
+  for (const [rel, label] of byHand) {
+    const d = `${HOME}/${rel}`
+    if (isDir(d)) keep(await kb(d), label!, "check by hand", d)
+  }
+  const snapshots = lines((await run("tmutil", ["listlocalsnapshots", "/"])).out).filter((line) => line.startsWith("com.apple")).length
+  if (snapshots > 0) {
+    cmd(0, `Time Machine local snapshots (${snapshots})`, "sudo tmutil deletelocalsnapshots /", ["sudo", "tmutil", "deletelocalsnapshots", "/"])
+  }
+  const sims = lines((await run("xcrun", ["simctl", "list", "devices", "unavailable"])).out).filter((line) => line.startsWith("    ")).length
+  if (sims > 0) {
+    cmd(0, `unavailable simulators (${sims})`, "xcrun simctl delete unavailable", ["xcrun", "simctl", "delete", "unavailable"])
+  }
+  if (isDir("/Library/Caches")) {
+    const size = await kb("/Library/Caches")
+    if (size >= 102400) {
+      const shown = `sudo find /Library/Caches -mindepth 1 -maxdepth 1 -mtime +${options.days} -exec rm -rf {} +`
+      cmd(size, "system caches", shown, ["sudo", "find", "/Library/Caches", "-mindepth", "1", "-maxdepth", "1", "-mtime", `+${options.days}`, "-exec", "rm", "-rf", "{}", "+"])
+    }
+  }
+  const images = `${sdk}/system-images`
+  if (isDir(images)) {
+    const configs = [
+      ...children(`${HOME}/.android/avd`, (name) => name.endsWith(".avd")),
+      ...children(`${HOME}/.android/avd/gradle-managed`, (name) => name.endsWith(".avd")),
+    ].map((avd) => readText(`${avd}/config.ini`))
+    for (const api of children(images, visible)) {
+      for (const tag of children(api, visible)) {
+        for (const img of children(tag, visible)) {
+          if (!isDir(img)) continue
+          const rel = img.slice(images.length + 1)
+          if (configs.some((config) => config.includes(rel))) continue
+          const size = await kb(img)
+          if (size < 1024) continue
+          const pkg = `system-images;${rel.split("/").join(";")}`
+          cmd(size, `system image ${rel}`, `sdkmanager --uninstall "${pkg}"`, ["sdkmanager", "--uninstall", pkg])
+        }
+      }
+    }
+  }
+  const mounts = (await run("mount", [])).out
+  for (const vol of children("/Volumes", visible)) {
+    if (!mounts.split("\n").some((line) => line.includes(`on ${vol} (`) && line.includes("read-only"))) continue
+    cmd(await kb(vol), `mounted image ${base(vol)}`, `hdiutil detach "${vol}"`, ["hdiutil", "detach", vol])
+  }
+
+  store.status = ""
+  store.scanning = false
+  store.changed()
+}

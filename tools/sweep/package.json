@@ -1,0 +1,24 @@
+{
+  "name": "sweep",
+  "private": true,
+  "type": "module",
+  "description": "Reclaim disk space, explore disk usage, uninstall apps and run maintenance on macOS",
+  "scripts": {
+    "dev": "node src/main.ts",
+    "build": "scriptc build src/main.ts -o .scriptc/sweep",
+    "install-bin": "npm run build && mkdir -p \"$HOME/.local/bin\" && cp .scriptc/sweep \"$HOME/.local/bin/sweep.new\" && mv -f \"$HOME/.local/bin/sweep.new\" \"$HOME/.local/bin/sweep\"",
+    "test": "node --test test/*.test.ts"
+  },
+  "dependencies": {
+    "tui": "0.3.0"
+  },
+  "devDependencies": {
+    "scriptc": "0.5.1"
+  },
+  "engines": {
+    "node": ">=24"
+  },
+  "allowScripts": {
+    "scriptc@0.5.1": true
+  }
+}

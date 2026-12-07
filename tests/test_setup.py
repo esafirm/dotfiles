@@ -13,7 +13,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = (
-    "setup.sh", "setup-common.sh", "setup-symlink.sh", "setup-t3.sh", "setup-brew.sh",
+    "setup.sh", "setup-common.sh", "setup-symlink.sh", "setup-t3.sh", "setup-brew.sh", "setup-tools.sh",
     "themes/setup.sh", ".config/herdr/setup.sh",
     ".config/t3/settings.json", ".config/t3/client-settings.json",
     ".config/t3/themes/dotfiles.json",
@@ -434,7 +434,7 @@ esac
         self.assertEqual(list(self.home.iterdir()), [])
 
     def test_only_prints_warnings_for_selected_steps(self):
-        for step in ("links", "t3", "theme", "brew", "plugins"):
+        for step in ("links", "t3", "theme", "brew", "plugins", "tools"):
             output = self.run_setup("--only", step, "--dry-run")
             self.assertEqual("Claude MCP entries" in output, step == "links")
             self.assertEqual("T3 Code provider settings" in output, step == "t3")

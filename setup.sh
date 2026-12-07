@@ -5,7 +5,7 @@ source "$(dirname -- "${BASH_SOURCE[0]}")/setup-common.sh"
 
 usage() {
   cat <<'EOF'
-Usage: ./setup.sh [--dry-run] [--yes] [--only links|t3|theme|brew|plugins]
+Usage: ./setup.sh [--dry-run] [--yes] [--only links|t3|theme|brew|plugins|tools]
 
 Preview changes, then ask before applying them. Existing configs are backed up.
 
@@ -31,7 +31,7 @@ while [[ $# -gt 0 ]]; do
       [[ $# -gt 1 ]] || { usage >&2; exit 2; }
       only="$2"
       case "$only" in
-        links|t3|theme|brew|plugins) ;;
+        links|t3|theme|brew|plugins|tools) ;;
         *) printf 'Unknown step: %s\n' "$only" >&2; exit 2 ;;
       esac
       shift
@@ -42,7 +42,7 @@ while [[ $# -gt 0 ]]; do
   shift
 done
 
-steps=(links t3 theme brew plugins)
+steps=(links t3 theme brew plugins tools)
 [[ -z "$only" ]] || steps=("$only")
 step_script() {
   case "$1" in
@@ -51,6 +51,7 @@ step_script() {
     theme) printf '%s/themes/setup.sh' "$SETUP_ROOT" ;;
     brew) printf '%s/setup-brew.sh' "$SETUP_ROOT" ;;
     plugins) printf '%s/.config/herdr/setup.sh' "$SETUP_ROOT" ;;
+    tools) printf '%s/setup-tools.sh' "$SETUP_ROOT" ;;
   esac
 }
 
@@ -78,6 +79,7 @@ for step in "${steps[@]}"; do
     links) printf 'Claude MCP entries and this repo\047s hooks path will be configured in the links step.\n' ;;
     t3) printf 'T3 Code provider settings are written into its user settings file, and its theme is published.\n' ;;
     plugins) printf 'Plugins may download and execute third-party code. Existing plugins are kept.\n' ;;
+    tools) printf 'sweep is built from tools/sweep with npm and installed to ~/.local/bin/sweep.\n' ;;
   esac
 done
 printf '\nPreview (no changes):\n'

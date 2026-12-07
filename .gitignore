@@ -2,7 +2,6 @@
 .bin/
 bin/*
 !bin/ai-trash
-!bin/sweep
 !bin/firebase-mcp
 !bin/git-branch-label
 !bin/git-reports
