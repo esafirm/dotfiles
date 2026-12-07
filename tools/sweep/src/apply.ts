@@ -72,8 +72,9 @@ export async function applyItem(item: Item): Promise<boolean> {
       return code === 0
     }
     case "worktree": {
-      // no --force: git refuses when anything changed since the scan
-      const { code } = await run("git", ["-C", action.main, "worktree", "remove", "--", action.path])
+      // no --force unless you forced the row: git refuses when anything changed since the scan
+      const force = action.force ? ["--force"] : []
+      const { code } = await run("git", ["-C", action.main, "worktree", "remove", ...force, "--", action.path])
       return code === 0
     }
     case "launch_agent":

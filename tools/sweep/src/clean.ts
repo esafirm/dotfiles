@@ -71,6 +71,8 @@ interface WorktreeRow {
   path: string
   why: string
   main: string
+  /** For kept trees you may still remove: what it costs, and whether git needs --force. */
+  force: { warning: string; dirty: boolean } | null
 }
 
 /** Runs `fn` over `inputs` n at a time and returns the results in input order. */
@@ -109,8 +111,8 @@ export async function scanClean(store: Store, options: CleanOptions) {
   const note = (label: string, reason = "") => {
     addItem(store, cur, { kind: "note", kb: 0, label, reason, detail: "", action: null })
   }
-  const keep = (size: number, label: string, reason: string, detail = "") => {
-    addItem(store, cur, { kind: "keep", kb: size, label, reason, detail, action: null })
+  const keep = (size: number, label: string, reason: string, detail = "", force?: { action: Action; warning: string }) => {
+    addItem(store, cur, { kind: "keep", kb: size, label, reason, detail, action: null, force })
   }
   const plan = (size: number, label: string, reason: string, action: Action, detail: string) => {
     if (oddName(label, detail)) {
@@ -168,13 +170,19 @@ export async function scanClean(store: Store, options: CleanOptions) {
     if (heavy.some((prefix) => name.startsWith(prefix))) return true
     return /[Bb]ackup/.test(name) || /\.(bundle|bak|old)$/.test(name)
   }
-  // stale top-level entries in a cache dir
-  const sweepCacheRoot = async (root: string, reason: string) => {
+  // stale top-level entries in a cache dir; with `fresh`, the rest show as kept rows you can force
+  const sweepCacheRoot = async (root: string, reason: string, fresh = "") => {
     const dirs = children(root, visible).filter((d) => isDirFollow(d) && !isLink(d) && !skipCacheName(base(d)))
-    const sizes = await ordered(dirs, 6, async (d) => ((await stale(d)) ? kb(d) : null))
+    const sizes = await ordered(dirs, 6, async (d) => {
+      const old = await stale(d)
+      if (!old && fresh === "") return null
+      return { old, size: await kb(d) }
+    })
     dirs.forEach((d, i) => {
-      const size = sizes[i]
-      if (size !== null && size !== undefined && size >= 1024) plan(size, base(d), reason, { type: "rm", path: d }, d)
+      const row = sizes[i]
+      if (!row || row.size < 1024) return
+      if (row.old) plan(row.size, base(d), reason, { type: "rm", path: d }, d)
+      else keep(row.size, base(d), `used in the last ${options.days}d`, d, { action: { type: "rm", path: d }, warning: fresh })
     })
   }
 
@@ -350,7 +358,7 @@ export async function scanClean(store: Store, options: CleanOptions) {
   }
 
   const verdict = async (wt: string): Promise<WorktreeRow> => {
-    const row: WorktreeRow = { removable: false, path: wt, why: "", main: "" }
+    const row: WorktreeRow = { removable: false, path: wt, why: "", main: "", force: null }
     const list = await run("git", ["-C", wt, "worktree", "list", "--porcelain"])
     row.main = (lines(list.out).find((line) => line.startsWith("worktree ")) ?? "").slice(9)
     const mainReal = row.main !== "" && isDir(row.main) ? realOr(row.main) : ""
@@ -366,6 +374,7 @@ export async function scanClean(store: Store, options: CleanOptions) {
     const dirty = lines(status.out).length
     if (dirty > 0) {
       row.why = `${dirty} uncommitted changes`
+      row.force = { warning: `its ${dirty} uncommitted changes are lost for good`, dirty: true }
       return row
     }
     const head = await run("git", ["-C", wt, "rev-parse", "HEAD"])
@@ -377,8 +386,11 @@ export async function scanClean(store: Store, options: CleanOptions) {
     const refs = await run("git", ["-C", wt, "for-each-ref", "--contains", sha, "--count=1", "refs/heads", "refs/tags", "--format=%(refname)"])
     if (refs.out.trim() === "") {
       row.why = "commits not on a branch"
+      row.force = { warning: "its commits are on no branch, only the reflog keeps them after this", dirty: false }
       return row
     }
+    // from here on the commits are on a branch: it stays, only the checkout goes
+    row.force = { warning: "the branch and its commits stay, only the checkout goes", dirty: false }
     const pr = await prCheck(wt, sha)
     if (pr.keep) {
       row.why = pr.note
@@ -433,7 +445,7 @@ export async function scanClean(store: Store, options: CleanOptions) {
   const worktreeRows = await ordered(await discoverWorktrees(), 8, (wt) => verdict(wt))
   const wtRows = worktreeRows.filter((row): row is WorktreeRow => row !== null)
   const keptTrees = wtRows.filter((row) => !row.removable).map((row) => row.path)
-  const wtSizes = ordered(wtRows, 4, async (row) => (row.removable ? kb(row.path) : 0))
+  const wtSizes = ordered(wtRows, 4, async (row) => (row.removable || row.force ? kb(row.path) : 0))
 
   section("system caches")
   await sweepCacheRoot(`${HOME}/Library/Caches`, "app cache")
@@ -676,17 +688,31 @@ export async function scanClean(store: Store, options: CleanOptions) {
   await report(`${HOME}/Library/Caches/JetBrains/Toolbox/backup`, "toolbox rollback backups")
 
   section("agent caches")
-  await sweepCacheRoot(`${HOME}/.codex/cache`, "codex cache")
-  if (isDir(`${HOME}/.claude/cache`) && (await stale(`${HOME}/.claude/cache`))) {
-    await report(`${HOME}/.claude/cache`, "claude cache")
+  const rebuilt = "an agent using it may break until it rebuilds the cache"
+  await sweepCacheRoot(`${HOME}/.codex/cache`, "codex cache", rebuilt)
+  const claudeCache = `${HOME}/.claude/cache`
+  if (isDir(claudeCache)) {
+    if (await stale(claudeCache)) await report(claudeCache, "claude cache")
+    else {
+      const size = await kb(claudeCache)
+      if (size >= 1024) keep(size, "claude cache", `used in the last ${options.days}d`, claudeCache, { action: { type: "rm", path: claudeCache }, warning: rebuilt })
+    }
   }
-  await sweepCacheRoot(`${HOME}/.t3/caches`, "t3 cache")
+  await sweepCacheRoot(`${HOME}/.t3/caches`, "t3 cache", rebuilt)
   await reportFiles(`${HOME}/.local/share/opencode/log`, "opencode logs")
-  if (isDir(`${HOME}/.local/share/opencode/snapshot`)) {
-    keep(await kb(`${HOME}/.local/share/opencode/snapshot`), "opencode snapshots", "used for revert")
+  const ocSnapshots = `${HOME}/.local/share/opencode/snapshot`
+  if (isDir(ocSnapshots)) {
+    keep(await kb(ocSnapshots), "opencode snapshots", "used for revert", ocSnapshots, {
+      action: { type: "rm", path: ocSnapshots },
+      warning: "opencode can no longer revert past sessions",
+    })
   }
-  if (isDir(`${HOME}/.codex/packages`)) {
-    keep(await kb(`${HOME}/.codex/packages`), "codex packages", "installed runtime")
+  const packages = `${HOME}/.codex/packages`
+  if (isDir(packages)) {
+    keep(await kb(packages), "codex packages", "installed runtime", packages, {
+      action: { type: "rm", path: packages },
+      warning: "codex has to download its runtime again before it works",
+    })
   }
 
   section("worktrees")
@@ -699,7 +725,10 @@ export async function scanClean(store: Store, options: CleanOptions) {
       if (row.removable) {
         plan(size, tilde(row.path), row.why, { type: "worktree", main: row.main, path: row.path }, row.path)
       } else {
-        keep(size, tilde(row.path), row.why, row.path)
+        const force = row.force
+          ? { action: { type: "worktree" as const, main: row.main, path: row.path, force: row.force.dirty }, warning: row.force.warning }
+          : undefined
+        keep(size, tilde(row.path), row.why, row.path, force)
       }
     })
   }

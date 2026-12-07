@@ -1,7 +1,7 @@
 // A sectioned checklist over a store: the clean, uninstall and optimize screens.
 import { drawMeter, type Frame, type Key, type Rect, type StyleInput } from "tui"
 import { applyQuiet, createOutcome, type Outcome, summary } from "../apply.ts"
-import { type Item, needsTty, pickable, sectionKb, selectedItems, type Store } from "../model.ts"
+import { forceable, forceItem, type Item, needsTty, pickable, sectionKb, selectedItems, type Store, unforce } from "../model.ts"
 import { fmtKb, freeKb, run } from "../sys.ts"
 import { drawModal, fitLeft, isChar, moveKey, pad, padStart, scrollTo, spans, spinner, style } from "./common.ts"
 
@@ -39,6 +39,8 @@ export interface Checklist {
   filtering: boolean
   bySize: boolean
   confirming: boolean
+  /** The kept row whose force confirm is open. */
+  forcing: Item | null
   applying: boolean
   message: string
   outcome: Outcome | null
@@ -60,6 +62,7 @@ export function createChecklist(store: Store, options: ChecklistOptions): Checkl
     filtering: false,
     bySize: false,
     confirming: false,
+    forcing: null,
     applying: false,
     message: "",
     outcome: null,
@@ -99,8 +102,15 @@ function toggleGroup(items: Item[]) {
   // removable rows first: a header never picks commands next to them
   const dels = items.filter((item) => item.kind === "del")
   const group = dels.length > 0 ? dels : items
-  const on = group.some((item) => !item.selected)
-  for (const item of group) item.selected = on
+  // forced rows are only picked one at a time, through their confirm
+  const on = group.some((item) => !item.selected && !item.force)
+  for (const item of group) {
+    if (item.force) {
+      if (!on) unforce(item)
+    } else {
+      item.selected = on
+    }
+  }
 }
 
 function currentRow(list: Checklist, rows: Row[]): Row | null {
@@ -122,8 +132,22 @@ function confirmLines(list: Checklist, picked: Item[]): [string, StyleInput][] {
     for (const item of loud.slice(0, 6)) out.push([`  $ ${item.reason}`, style.accent])
     if (loud.length > 6) out.push([`  and ${loud.length - 6} more`, style.dim])
   }
+  const forced = picked.filter((item) => item.force)
+  if (forced.length > 0) out.push([`${forced.length} of them kept rows you forced`, style.yellow])
   out.push(["", {}])
   out.push(["y or enter: go    n or esc: back", style.dim])
+  return out
+}
+
+/** What the force confirm says the row costs. */
+function forceLines(item: Item): [string, StyleInput][] {
+  const out: [string, StyleInput][] = [
+    [`${item.label}${item.kb > 0 ? `  ${fmtKb(item.kb)}` : ""}`, style.bold],
+    [`kept because: ${item.force?.reason ?? item.reason}`, style.dim],
+    [`if it goes, ${item.force?.warning ?? ""}`, style.redBold],
+    ["", {}],
+    ["y: pick it anyway    n or esc: back", style.dim],
+  ]
   return out
 }
 
@@ -162,7 +186,7 @@ export function checklistBusy(list: Checklist): boolean {
 
 /** Whether the screen takes plain characters (so 1-4 don't switch tabs). */
 export function checklistCapturing(list: Checklist): boolean {
-  return list.filtering || list.confirming
+  return list.filtering || list.confirming || list.forcing !== null
 }
 
 export function checklistKeys(list: Checklist, key: Key): boolean {
@@ -175,6 +199,16 @@ export function checklistKeys(list: Checklist, key: Key): boolean {
       void apply(list)
     } else if (isChar(key, "n", "N", "q") || key.name === "escape") {
       list.confirming = false
+    }
+    return true
+  }
+  if (list.forcing) {
+    // enter does not confirm here: this one takes a deliberate y
+    if (isChar(key, "y", "Y")) {
+      forceItem(list.forcing)
+      list.forcing = null
+    } else if (isChar(key, "n", "N", "q") || key.name === "escape") {
+      list.forcing = null
     }
     return true
   }
@@ -203,7 +237,13 @@ export function checklistKeys(list: Checklist, key: Key): boolean {
   if (moveCursor(list, key)) return true
   if (key.name === "char" && key.text === " ") {
     if (row?.item) {
-      if (pickable(row.item)) row.item.selected = !row.item.selected
+      if (forceable(row.item)) {
+        // the cursor stays on the row the confirm is about
+        list.forcing = row.item
+        return true
+      }
+      if (row.item.force && row.item.kind === "del") unforce(row.item)
+      else if (pickable(row.item)) row.item.selected = !row.item.selected
       else list.message = row.item.kind === "keep" ? "kept rows are only shown" : ""
       list.cursor = Math.min(rows.length - 1, list.cursor + 1)
       list.cursorKey = keyOf(rows[list.cursor]!)
@@ -289,6 +329,7 @@ function moveCursor(list: Checklist, key: Key): boolean {
 
 export function checklistHelp(list: Checklist): string {
   if (list.confirming) return "y go · n back"
+  if (list.forcing) return "y pick it anyway · n back"
   if (list.filtering) return "type to filter · enter keep · esc clear"
   const back = list.options.back ? " · esc back" : ""
   const go = list.options.verb === "run" ? "enter run" : list.options.verb === "trash" ? "enter trash" : "enter clean"
@@ -299,7 +340,7 @@ function markOf(frame: Frame, item: Item): [string, StyleInput] {
   if (item.state === "running") return [spinner(frame), style.accentBold]
   if (item.state === "done") return ["✓", style.greenBold]
   if (item.state === "failed") return ["✗", style.redBold]
-  if (item.kind === "keep") return ["·", style.dim]
+  if (item.kind === "keep") return [item.force ? "◌" : "·", style.dim]
   if (item.kind === "note") return [" ", {}]
   return item.selected ? ["●", style.greenBold] : ["○", style.dim]
 }
@@ -416,6 +457,9 @@ export function drawChecklist(frame: Frame, list: Checklist, rect: Rect) {
   if (list.confirming) {
     drawModal(frame, { title: list.options.verb === "run" ? "Run these?" : "Go ahead?", lines: confirmLines(list, selectedItems(list.store)) })
   }
+  if (list.forcing) {
+    drawModal(frame, { title: "Remove a kept row?", lines: forceLines(list.forcing) })
+  }
 }
 
 /** What the detail line shows for the row under the cursor. */
@@ -424,6 +468,7 @@ export function checklistDetail(list: Checklist): string {
   const row = buildRows(list)[list.cursor]
   if (!row) return ""
   if (!row.item) return list.collapsed.has(row.section) ? "→ opens the section · space picks all of it" : "space picks the whole section · ← folds it"
+  if (forceable(row.item)) return `${row.item.detail} · space removes it anyway, after a confirm`
   return row.item.detail
 }
 

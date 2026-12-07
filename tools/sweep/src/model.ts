@@ -13,12 +13,22 @@ export type Action =
   | { type: "installers"; dir: string; marker: string }
   | { type: "build_cache"; dir: string; marker: string }
   | { type: "jdk_archives"; dir: string }
-  | { type: "worktree"; main: string; path: string }
+  // force: also when the checkout has changes, only for rows you forced
+  | { type: "worktree"; main: string; path: string; force?: boolean }
   | { type: "launch_agent"; path: string }
   // runs on the terminal after the screen closes, so sudo can ask
   | { type: "cmd"; argv: string[] }
 
 export type State = "" | "running" | "done" | "failed"
+
+/** How a kept row can still go, once you confirm what it costs. */
+export interface Force {
+  action: Action
+  /** What is lost, shown in the confirm box. */
+  warning: string
+  /** The kept reason, restored when the row is unpicked. */
+  reason: string
+}
 
 export interface Item {
   id: number
@@ -31,6 +41,8 @@ export interface Item {
   /** What the detail line shows: a full path or the command. */
   detail: string
   action: Action | null
+  /** Set on kept rows you may remove anyway, after a confirm. */
+  force: Force | null
   selected: boolean
   state: State
 }
@@ -59,6 +71,7 @@ export interface AddOptions {
   reason: string
   detail: string
   action: Action | null
+  force?: { action: Action; warning: string }
   selected?: boolean
 }
 
@@ -75,6 +88,7 @@ export function addItem(store: Store, section: string, options: AddOptions): Ite
     reason: options.reason,
     detail: options.detail,
     action: options.action,
+    force: options.force ? { ...options.force, reason: options.reason } : null,
     selected: options.selected ?? options.kind === "del",
     state: "",
   }
@@ -86,6 +100,29 @@ export function addItem(store: Store, section: string, options: AddOptions): Ite
 /** Items the user can pick: removable rows and commands. */
 export function pickable(item: Item): boolean {
   return (item.kind === "del" || item.kind === "cmd") && item.state !== "done"
+}
+
+/** A kept row that can be forced and is not yet. */
+export function forceable(item: Item): boolean {
+  return item.kind === "keep" && item.force !== null && item.state !== "done"
+}
+
+/** Turns a kept row into a picked removal. */
+export function forceItem(item: Item) {
+  if (!item.force) return
+  item.kind = "del"
+  item.action = item.force.action
+  item.reason = `forced, ${item.force.reason}`
+  item.selected = true
+}
+
+/** Puts a forced row back to kept, so it never gets picked again by a group toggle. */
+export function unforce(item: Item) {
+  if (!item.force || item.kind !== "del") return
+  item.kind = "keep"
+  item.action = null
+  item.reason = item.force.reason
+  item.selected = false
 }
 
 /** Whether the action needs the terminal, so it runs after the screen closes. */

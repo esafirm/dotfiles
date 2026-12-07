@@ -105,3 +105,59 @@ test("clean: streams the scan, then deletes the picks in place", async () => {
   assert.ok(existsSync(`${home}/Library/Caches/fresh/blob`))
   assert.ok(h.ui.logs.some((line) => line.startsWith("clean: freed 21M")))
 })
+
+test("clean: kept rows go only after their own confirm", async () => {
+  // a worktree with uncommitted work, and an installed runtime
+  const repo = `${home}/src/repo`
+  const wt = `${home}/.claude/worktrees/wip`
+  mkdirSync(repo, { recursive: true })
+  const git = (...args: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...args], { stdio: "ignore" })
+  git("-C", repo, "init", "-q")
+  git("-C", repo, "commit", "-q", "--allow-empty", "-m", "init")
+  git("-C", repo, "worktree", "add", "-q", "-b", "wip", wt)
+  writeFileSync(`${wt}/notes.txt`, "unsaved")
+  mkdirSync(`${home}/.codex/packages`, { recursive: true })
+  writeFileSync(`${home}/.codex/packages/blob`, Buffer.alloc(2 * 1024 * 1024))
+
+  const h = harness("clean")
+  await until(() => h.screen().includes("run these yourself") && !h.screen().includes("scanning"), 120000)
+  const pick = (needle: string) => {
+    h.app.press("/")
+    h.app.type(needle)
+    h.app.press("enter")
+    h.app.press("down")
+  }
+  pick("wip")
+  assert.match(h.screen(), /◌ .*wip +kept, 1 uncommitted changes/)
+  h.app.press("space")
+  let screen = h.screen()
+  assert.match(screen, /Remove a kept row\?/)
+  assert.match(screen, /its 1 uncommitted changes are lost for good/)
+  // enter does not confirm a force, n backs out
+  h.app.press("enter")
+  assert.match(h.screen(), /Remove a kept row\?/)
+  h.app.press("n")
+  assert.doesNotMatch(h.screen(), /Remove a kept row\?/)
+  h.app.press("space")
+  h.app.press("y")
+  assert.match(h.screen(), /● .*wip +forced, 1 uncommitted changes/)
+  h.app.press("escape")
+
+  pick("codex packages")
+  h.app.press("space")
+  assert.match(h.screen(), /codex has to download its runtime again/)
+  h.app.press("y")
+  // space on a forced row puts it back to kept
+  h.app.press("space")
+  assert.match(h.screen(), /◌ .*codex packages +kept, installed runtime/)
+  h.app.press("escape")
+
+  h.app.press("enter")
+  assert.match(h.screen(), /1 of them kept rows you forced/)
+  h.app.press("y")
+  await until(() => h.screen().includes("✓ freed"))
+  assert.ok(!existsSync(wt), "the forced worktree is gone")
+  assert.ok(existsSync(`${home}/.codex/packages/blob`), "the unforced row stays")
+  // the branch outlives its checkout
+  git("-C", repo, "rev-parse", "--verify", "wip")
+})
