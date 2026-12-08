@@ -5,24 +5,35 @@ description: "Builds a self-contained HTML report (side contents menu, light/dar
 
 # HTML report
 
-One self-contained HTML file: no external fonts, scripts or CDNs, so it opens offline and can be attached or
-archived. The template in `assets/report-template.html` provides the chrome; you only write the body.
+One self-contained HTML file: no external scripts, stylesheets or CDNs, so it opens offline and can be attached
+or archived. The template in `assets/report-template.html` provides the chrome; you only write the body.
+
+The look follows the BandLab design system: BandLab Sans at weights 400 and 500 only (no bold), the BandLab
+title scale (32/24/20 px), a 4 px spacing grid, white Islands (tiles, cards, tables, commits) on a grey canvas
+with no borders or shadows, pill buttons, semantic tints only for their meaning (green done, yellow warning,
+red error, blue info), BandLab Red only as an accent (progress bar, current section), fades as the only motion,
+and sentence case everywhere. Colour variables in the template name the design token they come from. Keep these
+rules when adding styles.
+
+BandLab Sans is inlined by `build_report.py` as base64 (about 100 KB). It is fetched once from its versioned CDN
+path into `~/.cache/html-report` and never committed. Offline, or with `--no-font`, the report uses the system
+sans. Linking the CDN stylesheet does not work: the CDN sends no CORS headers, so a local file cannot load it.
 
 What the template gives every report:
 - **Side contents menu** built from `<h2>` and `<h3>` (headings inside `<details>` are skipped), with the
   section being read highlighted. On narrow screens it becomes a drawer behind a menu button.
 - **Theme switch** between Light and Dark, remembered in `localStorage`. Without a saved choice the first
   visit follows the OS setting.
-- **Reader mode**: hides the menu, enlarges the type in one serif reading column and goes full screen.
+- **Reader mode**: hides the menu, enlarges the type in one reading column and goes full screen.
   Leaving full screen (Esc) leaves reader mode. It is not remembered, since full screen needs a click.
 - **Mark as read**: a top-bar button that toggles "Mark as read" / "Read". Remembered in `localStorage` per file path.
 - **Inline comments**: select text in the body and click "Comment" to add a note. It is highlighted in place,
   and clicking the highlight edits or deletes it. Kept in `localStorage` per file path, so renaming or moving the
   file loses them. "Copy comments" puts every note on the clipboard, each with its quote and section, to paste back.
-- Code uses JetBrains Mono, then Fira Code, with ligatures on. Fonts are not embedded, so a viewer without either
+- Code uses JetBrains Mono, then Fira Code, with ligatures on. These are not embedded, so a viewer without either
   falls back to the system monospace (no ligatures).
-- Muted greys, syntax colours and links are tuned to at least 4.5:1 contrast in both themes. Keep that when
-  adding colours to the template.
+- Muted text, status colours, syntax colours and links are tuned to at least 4.5:1 contrast on the canvas,
+  Islands and code blocks in both themes. Keep that when adding colours to the template.
 - Wide tables scroll inside a frame, a back-to-top button, print styles, and links to a collapsed
   `<details id>`, or to anything inside one, open it.
 - **Reading aids**: a progress bar under the top bar, a reading-time estimate beside "Contents" (prose only,
@@ -46,7 +57,7 @@ What the template gives every report:
    python3 -I ~/.claude/skills/html-report/scripts/build_report.py --title "Title" --content body.html --out report.html
    ```
    To restyle an existing report onto the current template, re-wrap its `<main>`:
-   `build_report.py --from old.html --out new.html`.
+   `build_report.py --from old.html --out new.html`. Add `--no-font` when size matters more than the brand font.
 3. **Change preview** (optional, for work on a git branch): renders every commit in `<base>..HEAD` as an
    expandable, syntax-highlighted diff and links `<td><code>hash</code></td>` cells to it. Each commit's hash in
    the section links to the commit on GitHub in a new tab (taken from the `upstream` remote, else `origin`;
@@ -63,8 +74,10 @@ What the template gives every report:
    C="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
    "$C" --headless --disable-gpu --window-size=1440,1100 --screenshot=/tmp/r.png "file://$PWD/report.html"
    ```
-   Check dark and reader mode by rendering a copy with `<html lang="en" data-theme="dark">` or
-   `<html lang="en" class="reader">` (headless Chrome cannot go full screen, so this checks the layout only). Headless Chrome never lays out narrower than 500 px, so test the narrow
+   Check dark mode with `--force-dark-mode` (the page follows the OS on a first visit; a `data-theme` attribute
+   in a copy is overwritten by the head script). Check reader mode by rendering a copy with
+   `<html lang="en" class="reader">` (headless Chrome cannot go full screen, so this checks the layout only).
+   Headless Chrome never lays out narrower than 500 px, so test the narrow
    layout at `--window-size=500,1000`; a 420 px screenshot just crops a 500 px page. To find overflow, append a
    script that writes `innerWidth`, `document.documentElement.scrollWidth` and any element whose right edge
    passes `innerWidth`, then read it with `--virtual-time-budget=2000 --dump-dom`.
@@ -93,7 +106,9 @@ What the template gives every report:
 <span class="tag done">Shipped</span> <span class="tag skip">Not changed</span>
 <span class="tag care">Not included</span> <span class="tag open">Follow-up</span> <span class="tag bad">Regressed</span>
 
+<div class="callout">Context or methodology worth a glance.</div>
 <div class="callout warn">Something the reader must not miss.</div>
+<div class="callout good">A result that held up.</div> <div class="callout critical">A failure or regression.</div>
 <div class="card">Grouped content on a raised surface.</div>
 <p class="note">Secondary text, methodology, caveats.</p>
 ```
