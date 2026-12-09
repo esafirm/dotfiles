@@ -1,5 +1,7 @@
 ## File deletion discipline
 
+Applies to **every agent in every tool** (Claude Code on either profile, Codex, opencode, Gemini) and to every subagent or fan-out agent they start. When you brief a subagent, pass this section on: a subagent does not inherit it by itself, and one has already typed `rm -rf` in a command.
+
 `rm` is restricted by tool permissions — treat that as intentional and never
 work around it (no blank-shell writes, no `git rm`, no shell tricks).
 Deletion is always the **last task in every execution**: finish all edits,

@@ -1,0 +1,10 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(ai-trash:*)"
+    ],
+    "deny": [
+      "Bash(rm:*)"
+    ]
+  }
+}

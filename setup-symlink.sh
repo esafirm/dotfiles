@@ -16,6 +16,10 @@ setup_link "$SETUP_ROOT/.tmux.conf" "$HOME/.tmux.conf"
 ## Neovim
 setup_link "$SETUP_ROOT/.config/nvim" "$HOME/.config/nvim"
 
+## Codex
+# Codex reads ~/.codex/AGENTS.md. Its `rm` ban is a forbidden prefix_rule in ~/.codex/rules/default.rules (Codex also appends allow rules there).
+setup_link "$SETUP_ROOT/.agents/AGENTS.md" "$HOME/.codex/AGENTS.md"
+
 ## Gemini
 setup_link "$SETUP_ROOT/.gemini/settings.json" "$HOME/.gemini/settings.json"
 setup_link "$SETUP_ROOT/.gemini/projects.json" "$HOME/.gemini/projects.json"
@@ -32,6 +36,13 @@ else
   printf '  Keeping existing ~/.claude/keybindings.json (not replacing it)\n'
 fi
 setup_link "$SETUP_ROOT/.agents/AGENTS.md" "$HOME/.claude/CLAUDE.md"
+if [[ -d "$HOME/.claude-work" ]]; then
+  # Work profile (CLAUDE_CONFIG_DIR, see bin/opencode-claude): the same instructions, plus a permissions-only
+  # settings file so the `rm` deny and the ai-trash allow apply there too (the personal settings.json carries model and hooks).
+  # Its skills link is set up with the other agents' below.
+  setup_link "$SETUP_ROOT/.agents/AGENTS.md" "$HOME/.claude-work/CLAUDE.md"
+  setup_link "$SETUP_ROOT/.config/claude/work-settings.json" "$HOME/.claude-work/settings.json"
+fi
 setup_link "$SETUP_ROOT/.config/claude/hooks/herdr-agent-state.sh" "$HOME/.claude/hooks/herdr-agent-state.sh"
 setup_link "$SETUP_ROOT/.config/claude/statusline-command.sh" "$HOME/.claude/statusline-command.sh"
 

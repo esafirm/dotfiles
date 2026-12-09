@@ -51,6 +51,7 @@ keepsecret
 
 # Generated, account-specific sync buckets.
 .agents/skills/synced/
+.agents/skills/.trash/
 
 ## Temporary configuration
 temp.sh
