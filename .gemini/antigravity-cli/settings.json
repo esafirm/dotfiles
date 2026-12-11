@@ -22,7 +22,6 @@
       "command(which)",
       "command(wc)",
       "mcp(android-studio/*)",
-      "mcp(firebase/*)",
       "mcp(play-store/*)",
       "command(find)",
       "command(flutter --version)",

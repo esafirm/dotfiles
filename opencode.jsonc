@@ -54,6 +54,8 @@
   },
   "permissions": [
     { "action": "play-store_*", "resource": "*", "effect": "allow" },
+    { "action": "play-store_deploy_app", "resource": "*", "effect": "ask" },
+    { "action": "play-store_promote_release", "resource": "*", "effect": "ask" },
     { "action": "android-studio_*", "resource": "*", "effect": "allow" },
     { "action": "android-studio_apply_patch", "resource": "*", "effect": "deny" },
     { "action": "android-studio_create_new_file", "resource": "*", "effect": "deny" },

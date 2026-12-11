@@ -5,7 +5,6 @@
       "Edit",
       "Grep",
       "Glob",
-      "Bash(pwd:*)",
       "Bash(git status:*)",
       "Bash(git log:*)",
       "Bash(git show:*)",
@@ -42,7 +41,31 @@
       "Bash(adb logcat:*)",
       "Bash(ai-trash:*)",
       "mcp__play-store",
-      "mcp__android-studio"
+      "mcp__android-studio",
+      "Bash(gh auth status:*)",
+      "Bash(gh gist list:*)",
+      "Bash(gh gist view:*)",
+      "Bash(gh issue list:*)",
+      "Bash(gh issue view:*)",
+      "Bash(gh label list:*)",
+      "Bash(gh pr checks:*)",
+      "Bash(gh pr list:*)",
+      "Bash(gh pr status:*)",
+      "Bash(gh release list:*)",
+      "Bash(gh release view:*)",
+      "Bash(gh repo view:*)",
+      "Bash(gh run list:*)",
+      "Bash(gh run view:*)",
+      "Bash(gh search:*)",
+      "Bash(gh workflow list:*)",
+      "Bash(herdr agent get:*)",
+      "Bash(herdr agent read:*)",
+      "Bash(javap:*)",
+      "Bash(pwd)",
+      "Bash(rg:*)",
+      "Bash(strings:*)",
+      "Bash(unzip -l:*)",
+      "Bash(unzip -p:*)"
     ],
     "deny": [
       "Bash(rm:*)",
@@ -50,6 +73,10 @@
       "mcp__android-studio__create_new_file",
       "mcp__android-studio__execute_terminal_command",
       "mcp__android-studio__replace_text_in_file"
+    ],
+    "ask": [
+      "mcp__play-store__deploy_app",
+      "mcp__play-store__promote_release"
     ]
   },
   "env": {

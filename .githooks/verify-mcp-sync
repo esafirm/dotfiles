@@ -1,14 +1,19 @@
 #!/usr/bin/env python3
-"""Verify Claude Code and Codex MCP setup matches opencode.jsonc (the source of truth).
+"""Verify every agent's MCP servers and permissions match opencode.jsonc (the source of truth).
 
 Checks:
   - servers registered by setup-symlink.sh (shared_mcp lines) match opencode `mcp.servers`
   - each line's `codex` extras match opencode: denied tools become disabled_tools,
     the startup timeout becomes startup_timeout_sec
   - MCP permissions in .config/claude/settings.json match opencode `permissions`
+  - Claude Bash rules match opencode `shell` rules
   - Claude MCP_TIMEOUT covers the largest opencode startup timeout
   - the work profile (.config/claude/work-settings.json) has the same permissions
     and MCP_TIMEOUT as the personal settings
+  - agy (.gemini/config/mcp_config.json) and Gemini CLI (.gemini/settings.json)
+    list the shared servers plus GEMINI_ONLY. Gemini CLI turns denies into
+    excludeTools and trusts a server only when every tool is allowed.
+  - agy's mcp(...) permissions match opencode
 """
 import argparse
 import json
@@ -23,6 +28,14 @@ OPENCODE = ROOT / "opencode.jsonc"
 SETUP = ROOT / "setup-symlink.sh"
 CLAUDE_SETTINGS = ROOT / ".config/claude/settings.json"
 CLAUDE_WORK_SETTINGS = ROOT / ".config/claude/work-settings.json"
+AGY_MCP = ROOT / ".gemini/config/mcp_config.json"
+AGY_SETTINGS = ROOT / ".gemini/antigravity-cli/settings.json"
+GEMINI_SETTINGS = ROOT / ".gemini/settings.json"
+# Servers only Gemini and agy get. Both files must list them the same way.
+GEMINI_ONLY = {"android-studio-debugger"}
+# opencode shell rules with no Claude counterpart: `ask *` is Claude's default,
+# and review-pr.sh is opencode's own /review-pr command.
+SHELL_SKIP = {("ask", "*"), ("allow", "*review-pr.sh*")}
 REF = None
 
 
@@ -103,6 +116,24 @@ def opencode_to_codex(name, server, denied):
     return extras
 
 
+def opencode_to_agy(server):
+    if server.get("type") == "remote":
+        return {"type": "http", "url": server["url"]}
+    command = server["command"]
+    spec = {"command": command[0]}
+    if command[1:]:
+        spec["args"] = command[1:]
+    return spec
+
+
+def shell_to_claude(resource):
+    """`x`, `x *`, `x*` and `*x*` -> Claude `Bash(x)` or `Bash(x:*)`."""
+    if resource.startswith("*") and resource.endswith("*"):
+        return f"Bash({resource.strip('*')}:*)"
+    if resource.endswith("*"):
+        return f"Bash({resource.rstrip('* ')}:*)"
+    return f"Bash({resource})"
+
 def main():
     global REF
     parser = argparse.ArgumentParser(description=__doc__)
@@ -118,17 +149,35 @@ def main():
         if s.get("enabled", True)
     }
     # opencode `<server>_*` / `<server>_<tool>` -> claude `mcp__<server>` / `mcp__<server>__<tool>`
-    expected_perms = {"allow": set(), "deny": set()}
+    # and agy `mcp(<server>/*)` / `mcp(<server>/<tool>)`
+    effects = ("allow", "deny", "ask")
+    expected_perms = {e: set() for e in effects}
+    expected_agy = {e: set() for e in effects}
+    expected_bash = {e: set() for e in effects}
     denied = {}
+    asked = set()
     for rule in opencode.get("permissions", []):
+        effect = rule.get("effect")
+        if effect not in effects:
+            continue
+        if rule["action"] == "shell":
+            if (effect, rule["resource"]) not in SHELL_SKIP:
+                expected_bash[effect].add(shell_to_claude(rule["resource"]))
+            continue
         server = next((n for n in oc_servers if rule["action"].startswith(n + "_")), None)
-        if server is None or rule.get("effect") not in expected_perms:
+        if server is None:
             continue
         tool = rule["action"][len(server) + 1 :]
         claude_rule = f"mcp__{server}" if tool == "*" else f"mcp__{server}__{tool}"
-        expected_perms[rule["effect"]].add(claude_rule)
-        if rule["effect"] == "deny" and tool != "*":
+        expected_perms[effect].add(claude_rule)
+        expected_agy[effect].add(f"mcp({server}/{tool})")
+        if effect == "deny" and tool != "*":
             denied.setdefault(server, set()).add(tool)
+        if effect == "ask":
+            asked.add(server)
+    # `x` and `x *` together are one Claude prefix rule.
+    for rules in expected_bash.values():
+        rules -= {r[:-3] + ")" for r in rules if r.endswith(":*)")}
 
     expected = {
         name: (opencode_to_claude(s), opencode_to_codex(name, s, denied)) for name, s in oc_servers.items()
@@ -154,6 +203,49 @@ def main():
         for r in sorted(actual_rules - rules):
             errors.append(f"permission '{r}' in claude permissions.{effect} has no opencode counterpart")
 
+    for effect, rules in expected_bash.items():
+        actual_rules = {
+            r for r in settings.get("permissions", {}).get(effect, []) if r.startswith("Bash(")
+        }
+        for r in sorted(rules - actual_rules):
+            errors.append(f"shell rule '{r}' missing from claude permissions.{effect}")
+        for r in sorted(actual_rules - rules):
+            errors.append(f"shell rule '{r}' in claude permissions.{effect} has no opencode counterpart")
+
+    agy_settings = json.loads(read_config(AGY_SETTINGS))
+    for effect, rules in expected_agy.items():
+        actual_rules = {
+            r for r in agy_settings.get("permissions", {}).get(effect, []) if r.startswith("mcp(")
+        }
+        for r in sorted(rules - actual_rules):
+            errors.append(f"permission '{r}' missing from agy permissions.{effect}")
+        for r in sorted(actual_rules - rules):
+            errors.append(f"permission '{r}' in agy permissions.{effect} has no opencode counterpart")
+
+    agy_servers = json.loads(read_config(AGY_MCP)).get("mcpServers", {})
+    gemini_servers = json.loads(read_config(GEMINI_SETTINGS)).get("mcpServers", {})
+    for label, servers in (("agy mcp_config.json", agy_servers), ("Gemini settings.json", gemini_servers)):
+        for name in sorted((oc_servers.keys() | GEMINI_ONLY) - servers.keys()):
+            errors.append(f"server '{name}' missing from {label}")
+        for name in sorted(servers.keys() - oc_servers.keys() - GEMINI_ONLY):
+            errors.append(f"server '{name}' in {label} is neither shared nor in GEMINI_ONLY")
+    for name in sorted(GEMINI_ONLY & agy_servers.keys() & gemini_servers.keys()):
+        if agy_servers[name] != gemini_servers[name]:
+            errors.append(f"Gemini-only server '{name}' differs between agy and Gemini settings")
+    for name in sorted(oc_servers.keys() & agy_servers.keys()):
+        if agy_servers[name] != opencode_to_agy(oc_servers[name]):
+            errors.append(f"server '{name}' in agy mcp_config.json differs (values redacted)")
+    for name in sorted(oc_servers.keys() & gemini_servers.keys()):
+        spec = dict(gemini_servers[name])
+        trust = spec.pop("trust", False)
+        exclude = sorted(spec.pop("excludeTools", []))
+        if spec != opencode_to_agy(oc_servers[name]):
+            errors.append(f"server '{name}' in Gemini settings.json differs (values redacted)")
+        if exclude != sorted(denied.get(name, ())):
+            errors.append(f"server '{name}' in Gemini settings.json: excludeTools differ from opencode denies")
+        if trust != (f"mcp__{name}" in expected_perms["allow"] and name not in asked):
+            errors.append(f"server '{name}' in Gemini settings.json: trust should be set only when every tool is allowed")
+
     startup = max((s.get("timeout", {}).get("startup", 0) for s in oc_servers.values()), default=0)
     if startup:
         timeout = int(settings.get("env", {}).get("MCP_TIMEOUT", 0))
@@ -172,7 +264,7 @@ def main():
         errors.append("work profile env.MCP_TIMEOUT differs from the personal settings")
 
     if errors:
-        print("MCP config drift between opencode, Claude and Codex:", file=sys.stderr)
+        print("Agent config drift from opencode.jsonc:", file=sys.stderr)
         for e in errors:
             print(f"  - {e}", file=sys.stderr)
         return 1
