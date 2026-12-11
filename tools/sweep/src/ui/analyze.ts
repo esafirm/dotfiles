@@ -4,7 +4,7 @@ import { trash } from "../apply.ts"
 import { ago, base, fmtKb, HOME, HOME_REAL, kb, logAction, parent, realOr, run, tilde } from "../sys.ts"
 import type { Context, Screen } from "./app.ts"
 import { barText } from "./checklist.ts"
-import { drawModal, fit, fitLeft, isChar, moveKey, pad, padStart, scrollTo, spans, spinner, style } from "./common.ts"
+import { CONFIRM_HELP, confirmKey, createConfirm, drawModal, fit, fitLeft, isChar, moveKey, pad, padStart, scrollTo, spans, spinner, style } from "./common.ts"
 
 interface Entry {
   path: string
@@ -101,6 +101,7 @@ export function createAnalyze(ctx: Context, start: string): Screen {
   const marked = new Set<string>()
   let bySize = true
   let confirming = false
+  let confirm = createConfirm()
   let trashing = false
   let message = ""
   let page = 10
@@ -251,8 +252,9 @@ export function createAnalyze(ctx: Context, start: string): Screen {
   const keys = (key: Key): boolean => {
     if (trashing || stack.length === 0) return true
     if (confirming) {
-      if (isChar(key, "y", "Y") || key.name === "enter") void doTrash()
-      else if (isChar(key, "n", "N", "q") || key.name === "escape") confirming = false
+      const answer = confirmKey(confirm, key)
+      if (answer === true) void doTrash()
+      else if (answer === false) confirming = false
       return true
     }
     message = ""
@@ -286,7 +288,10 @@ export function createAnalyze(ctx: Context, start: string): Screen {
       const blocked = targets.filter((e) => protectedPath(e.path) || protectedPath(realOr(e.path)))
       if (targets.length === 0) message = "nothing to trash"
       else if (blocked.length > 0) message = `${tilde(blocked[0]!.path)} is protected`
-      else confirming = true
+      else {
+        confirming = true
+        confirm = createConfirm()
+      }
       return true
     }
     if (isChar(key, "o")) {
@@ -359,8 +364,7 @@ export function createAnalyze(ctx: Context, start: string): Screen {
       const lines: [string, StyleInput][] = [[`${targets.length} items, ${fmtKb(size) || "0"}, move to the Trash`, style.bold]]
       for (const e of targets.slice(0, 6)) lines.push([`  ${tilde(e.path)}`, style.dim])
       if (targets.length > 6) lines.push([`  and ${targets.length - 6} more`, style.dim])
-      lines.push(["", {}], ["y or enter: go    n or esc: back", style.dim])
-      drawModal(frame, { title: "Trash these?", lines })
+      drawModal(frame, { title: "Trash these?", lines, confirm, yes: "Trash" })
     }
   }
 
@@ -368,7 +372,7 @@ export function createAnalyze(ctx: Context, start: string): Screen {
     start: () => open(realOr(start) || start),
     view,
     keys,
-    help: () => (confirming ? "y go · n back" : "↑↓ move · enter open · ← up · space mark · d trash · o reveal · s sort · r refresh · ~ home"),
+    help: () => (confirming ? CONFIRM_HELP : "↑↓ move · enter open · ← up · space mark · d trash · o reveal · s sort · r refresh · ~ home"),
     detail: () => {
       if (trashing) return "moving to the Trash…"
       if (message !== "") return message

@@ -2,7 +2,7 @@
 import { applyQuiet, createOutcome, paint, printResult, summary } from "./apply.ts"
 import { type CleanOptions, scanClean } from "./clean.ts"
 import { createStore, type Item, sectionKb, type Store } from "./model.ts"
-import { fmtKb, freeKb } from "./sys.ts"
+import { diskKb, fmtKb, freeKb } from "./sys.ts"
 
 const columns = () => process.stdout.columns || 120
 
@@ -60,7 +60,9 @@ export async function reportClean(options: CleanOptions, apply: boolean) {
     }
   })
   const mode = apply ? paint.red("apply") : "dry run"
-  console.log(`${paint.bold("sweep")}  ${paint.dim(`· ${mode} · older than ${options.days}d`)}`)
+  const disk = await diskKb()
+  const space = disk.free > 0 ? ` · ${fmtKb(disk.free)} free${disk.total > 0 ? ` of ${fmtKb(disk.total)}` : ""}` : ""
+  console.log(`${paint.bold("sweep")}  ${paint.dim(`· ${mode} · older than ${options.days}d${space}`)}`)
   await scanClean(store, options)
 
   const safe: Item[] = store.items.filter((item) => item.kind === "del")

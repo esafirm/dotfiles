@@ -245,11 +245,15 @@ export async function kbWide(dir: string): Promise<number> {
 }
 
 /** Free space on the volume holding HOME, in KB. */
-export async function freeKb(): Promise<number> {
+/** The disk HOME is on, in K; -1 when df says nothing. APFS volumes share a container, so used + free is less than total. */
+export async function diskKb(): Promise<{ free: number; total: number }> {
   const { out } = await run("df", ["-k", HOME])
-  const row = lines(out)[1]
-  if (!row) return -1
-  return parseInt(row.split(/\s+/)[3] ?? "", 10) || -1
+  const cols = (lines(out)[1] ?? "").split(/\s+/)
+  return { free: parseInt(cols[3] ?? "", 10) || -1, total: parseInt(cols[1] ?? "", 10) || -1 }
+}
+
+export async function freeKb(): Promise<number> {
+  return (await diskKb()).free
 }
 
 export function fmtKb(k: number): string {
@@ -267,6 +271,15 @@ export function ago(ms: number): string {
   if (days < 60) return `${Math.floor(days)}d ago`
   if (days < 730) return `${Math.floor(days / 30)}mo ago`
   return `${Math.floor(days / 365)}y ago`
+}
+
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+
+/** "3 Dec", or "3 Dec 2025" outside this year. */
+export function shortDate(ms: number): string {
+  const d = new Date(ms)
+  const year = d.getFullYear() === new Date().getFullYear() ? "" : ` ${d.getFullYear()}`
+  return `${d.getDate()} ${MONTHS[d.getMonth()]}${year}`
 }
 
 /** Compares version-like names the way `sort -V` does. */

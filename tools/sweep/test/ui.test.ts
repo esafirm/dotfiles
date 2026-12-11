@@ -24,8 +24,10 @@ test("optimize: pick, confirm, and hand commands to the terminal", async () => {
   assert.match(screen, /3 picked/)
   h.app.press("enter")
   assert.match(h.screen(), /3 commands run on the terminal/)
-  h.app.press("n")
+  // the box opens on No: enter backs out, nothing runs
+  h.app.press("enter")
   assert.doesNotMatch(h.screen(), /Run these\?/)
+  assert.equal(h.state.stopped, false)
   // only Quick Look stays picked: space unpicks and moves down a row
   h.app.press("down")
   h.app.press("space")
@@ -133,13 +135,14 @@ test("clean: kept rows go only after their own confirm", async () => {
   let screen = h.screen()
   assert.match(screen, /Remove a kept row\?/)
   assert.match(screen, /its 1 uncommitted changes are lost for good/)
-  // enter does not confirm a force, n backs out
+  // the box opens on No, so enter alone backs out
   h.app.press("enter")
-  assert.match(h.screen(), /Remove a kept row\?/)
-  h.app.press("n")
   assert.doesNotMatch(h.screen(), /Remove a kept row\?/)
+  assert.match(h.screen(), /◌ .*wip +kept/)
+  // ← moves to the yes button, enter takes it
   h.app.press("space")
-  h.app.press("y")
+  h.app.press("left")
+  h.app.press("enter")
   assert.match(h.screen(), /● .*wip +forced, 1 uncommitted changes/)
   h.app.press("escape")
 
@@ -160,4 +163,36 @@ test("clean: kept rows go only after their own confirm", async () => {
   assert.ok(existsSync(`${home}/.codex/packages/blob`), "the unforced row stays")
   // the branch outlives its checkout
   git("-C", repo, "rev-parse", "--verify", "wip")
+})
+
+test("clean: build cache splits by last use, recent ranges are kept but pickable", async () => {
+  const bc = `${home}/.gradle/caches/build-cache-1`
+  mkdirSync(bc, { recursive: true })
+  writeFileSync(`${bc}/old`, Buffer.alloc(1024 * 1024))
+  writeFileSync(`${bc}/fresh`, Buffer.alloc(2 * 1024 * 1024))
+  execFileSync("touch", ["-t", "202501010000", `${bc}/old`])
+
+  const h = harness("clean")
+  await until(() => h.screen().includes("run these yourself") && !h.screen().includes("scanning"), 120000)
+  h.app.press("/")
+  h.app.type("build cache")
+  h.app.press("enter")
+  let screen = h.screen()
+  assert.match(screen, /● .*build cache, unused 90d\+ +1 files, last used 1 Jan 2025/)
+  assert.match(screen, /◌ .*build cache, used in the last 1d +kept, 1 files, last used/)
+  // the header says what is free, and what the picks would leave
+  assert.match(screen, /free of .* · .* after/)
+  // newest range first, under the section header
+  h.app.press("down")
+  h.app.press("space")
+  assert.match(h.screen(), /Gradle runs those tasks again/)
+  h.app.press("y")
+  assert.match(h.screen(), /● .*build cache, used in the last 1d +forced/)
+  h.app.press("escape")
+  h.app.press("enter")
+  assert.match(h.screen(), /free space .* now, about .* after/)
+  h.app.press("y")
+  await until(() => h.screen().includes("✓ freed"))
+  assert.ok(!existsSync(`${bc}/old`))
+  assert.ok(!existsSync(`${bc}/fresh`))
 })

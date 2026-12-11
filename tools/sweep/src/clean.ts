@@ -33,6 +33,7 @@ import {
   readText,
   realOr,
   run,
+  shortDate,
   scratchDir,
   tilde,
 } from "./sys.ts"
@@ -568,34 +569,54 @@ export async function scanClean(store: Store, options: CleanOptions) {
         await report(d, `gradle ${v} distribution`, "no project uses it")
       }
     }
-    // build cache entries past the cutoff. Gradle touches an entry each time it
-    // is used, so mtime is "last used".
+    // build cache entries, one row per last-used range. Gradle touches an entry each
+    // time it is used, so mtime is "last used". Ranges past the cutoff start picked,
+    // newer ones are kept rows you can still pick, after a confirm.
     const bc = `${HOME}/.gradle/caches/build-cache-1`
     if (isDir(bc)) {
-      const cutoff = Math.floor(BC.ms / 1000)
-      let n = 0
-      let old = 0
-      let recent = 0
+      const cutoffDays = BC.ms >= now ? 0 : Math.max(0, Math.round((daysAgo(0) - BC.ms) / 86400000))
+      // range edges in days ago, newest first; the cutoff is always an edge
+      const edges = [...new Set([1, 7, 30, 90, cutoffDays])].filter((d) => d > 0).sort((a, b) => a - b)
+      const bounds = [marker("bc-now", now), ...edges.map((d) => marker(`bc-${d}`, daysAgo(d)))]
+      interface Range {
+        n: number
+        size: number
+        oldest: number
+        newest: number
+      }
+      const ranges: Range[] = bounds.map(() => ({ n: 0, size: 0, oldest: Infinity, newest: 0 }))
       // stat runs 8 wide in the background: 200k+ entries through lstat here would hold the
       // screen for over 10s (each call costs ~60µs in the compiled runtime)
       const files = lines((await run("find", [bc, "-type", "f"])).out)
       const batches: string[][] = []
       for (let i = 0; i < files.length; i += 2000) batches.push(files.slice(i, i + 2000))
+      const secs = bounds.map((b) => Math.floor(b.ms / 1000))
       await pool(batches, 8, async (batch) => {
         for (const row of lines((await run("stat", ["-f", "%m %b", ...batch])).out)) {
           const space = row.indexOf(" ")
-          const mtime = parseInt(row.slice(0, space), 10) || 0
-          const blocks = parseInt(row.slice(space + 1), 10) || 0
-          if (mtime <= cutoff) {
-            n++
-            old += blocks / 2
-          } else {
-            recent += blocks / 2
-          }
+          const used = parseInt(row.slice(0, space), 10) || 0
+          // touched after the scan started: the delete skips it too
+          if (used > secs[0]!) continue
+          let i = 0
+          while (i + 1 < secs.length && used <= secs[i + 1]!) i++
+          const range = ranges[i]!
+          range.n++
+          range.size += (parseInt(row.slice(space + 1), 10) || 0) / 2
+          range.oldest = Math.min(range.oldest, used * 1000)
+          range.newest = Math.max(range.newest, used * 1000)
         }
       })
-      if (n > 0) plan(old, "build cache entries", `${n} files past the cutoff`, { type: "build_cache", dir: bc, marker: BC.path }, bc)
-      if (recent >= 1048576) keep(recent, "build cache, recent entries", "sweep --build-cache", bc)
+      ranges.forEach((range, i) => {
+        if (range.n === 0) return
+        const from = i === 0 ? 0 : edges[i - 1]!
+        const to = edges[i]
+        const label = to === undefined ? `build cache, unused ${from}d+` : from === 0 ? `build cache, used in the last ${to}d` : `build cache, used ${from}-${to}d ago`
+        const span = shortDate(range.oldest) === shortDate(range.newest) ? shortDate(range.newest) : `${shortDate(range.oldest)} to ${shortDate(range.newest)}`
+        const reason = `${range.n} files, last used ${span}`
+        const action: Action = { type: "build_cache", dir: bc, marker: bounds[i]!.path, after: bounds[i + 1]?.path }
+        if (from >= cutoffDays) plan(range.size, label, reason, action, bc)
+        else if (range.size >= 1024) keep(range.size, label, reason, bc, { action, warning: "Gradle runs those tasks again instead of reusing their output" })
+      })
     }
     // downloaded JDK archives are redundant once Gradle extracted them
     const jdks = `${HOME}/.gradle/jdks`

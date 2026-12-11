@@ -11,7 +11,8 @@ export type Action =
   // each path is checked again for activity before it goes
   | { type: "rm_list"; paths: string[]; marker: string }
   | { type: "installers"; dir: string; marker: string }
-  | { type: "build_cache"; dir: string; marker: string }
+  // entries last used before marker, and after `after` when given
+  | { type: "build_cache"; dir: string; marker: string; after?: string }
   | { type: "jdk_archives"; dir: string }
   // force: also when the checkout has changes, only for rows you forced
   | { type: "worktree"; main: string; path: string; force?: boolean }

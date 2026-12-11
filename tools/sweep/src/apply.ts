@@ -63,7 +63,9 @@ export async function applyItem(item: Item): Promise<boolean> {
     }
     case "build_cache": {
       if (!exists(action.marker)) return false
-      const { code } = await run("find", [action.dir, "-type", "f", "!", "-newer", action.marker, "-delete"])
+      if (action.after !== undefined && !exists(action.after)) return false
+      const after = action.after === undefined ? [] : ["-newer", action.after]
+      const { code } = await run("find", [action.dir, "-type", "f", ...after, "!", "-newer", action.marker, "-delete"])
       return code === 0
     }
     case "jdk_archives": {

@@ -59,15 +59,54 @@ export function spans(frame: Frame, rect: Rect, y: number, parts: [string, Style
   }
 }
 
+/** A yes/no box. It opens on No, so enter alone never goes ahead. */
+export interface Confirm {
+  yes: boolean
+}
+
+export function createConfirm(): Confirm {
+  const confirm: Confirm = { yes: false }
+  return confirm
+}
+
+/**
+ * Keys for an open confirm: ←→, h l and tab move between the buttons, enter takes the focused
+ * one, y and n answer straight away, esc and q are no. Returns the answer, or null while it stays open.
+ */
+export function confirmKey(confirm: Confirm, key: Key): boolean | null {
+  if (key.name === "left" || key.name === "right" || key.name === "tab" || isChar(key, "h", "l")) {
+    confirm.yes = key.name === "tab" ? !confirm.yes : key.name === "left" || isChar(key, "h")
+    return null
+  }
+  if (key.name === "enter") return confirm.yes
+  if (isChar(key, "y", "Y")) return true
+  if (isChar(key, "n", "N", "q") || key.name === "escape") return false
+  return null
+}
+
+export const CONFIRM_HELP = "←→ choose · enter answer · y yes · n no"
+
 export interface Modal {
   title: string
   lines: [string, StyleInput][]
+  /** Yes and No buttons under the lines, the focused one highlighted. */
+  confirm?: Confirm
+  /** The Yes button's label, "Yes" by default. */
+  yes?: string
 }
 
 /** A centered box over the screen. */
 export function drawModal(frame: Frame, modal: Modal) {
-  const width = Math.min(frame.rect.columns - 4, Math.max(36, ...modal.lines.map(([line]) => widthOf(line) + 4), widthOf(modal.title) + 6))
-  const height = modal.lines.length + 2
+  const lines: [string, StyleInput][] = [...modal.lines]
+  const yes = ` ${modal.yes ?? "Yes"} `
+  const no = " No "
+  const buttons = `${yes}   ${no}`
+  if (modal.confirm) lines.push(["", {}], ["", {}])
+  const width = Math.min(
+    frame.rect.columns - 4,
+    Math.max(36, ...lines.map(([line]) => widthOf(line) + 4), widthOf(modal.title) + 6, widthOf(buttons) + 4),
+  )
+  const height = lines.length + 2
   const rect: Rect = {
     x: Math.floor((frame.rect.columns - width) / 2),
     y: Math.max(1, Math.floor((frame.rect.rows - height) / 2)),
@@ -76,9 +115,16 @@ export function drawModal(frame: Frame, modal: Modal) {
   }
   paint(frame, rect, {})
   const inside = drawBox(frame.cells, rect, { title: ` ${modal.title} `, border: "rounded", style: frame.styles.style(style.accent) })
-  modal.lines.forEach(([line, look], i) => {
+  lines.forEach(([line, look], i) => {
     text(frame, inside.x + 1, inside.y + i, fit(line, inside.columns - 2), look)
   })
+  if (modal.confirm) {
+    const y = inside.y + lines.length - 1
+    const x = inside.x + Math.max(1, Math.floor((inside.columns - widthOf(buttons)) / 2))
+    const on: StyleInput = { bold: true, inverse: true }
+    const after = text(frame, x, y, yes, modal.confirm.yes ? { ...on, fg: 1 } : style.dim) + 3
+    text(frame, after, y, no, modal.confirm.yes ? style.dim : on)
+  }
 }
 
 /** Keys for moving a cursor through `count` rows; returns the new index or null when not a move key. */

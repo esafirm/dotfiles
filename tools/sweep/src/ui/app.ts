@@ -1,9 +1,9 @@
 // The app: four tabs over one screen, and the terminal handoff for commands.
-import { type Frame, type Key, type Rect, runApp, split, type StyleInput, text } from "tui"
+import { drawMeter, type Frame, type Key, type Rect, runApp, split, type StyleInput, text, widthOf } from "tui"
 import { applyLoud, createOutcome, paint, summary } from "../apply.ts"
 import type { CleanOptions } from "../clean.ts"
 import type { Item } from "../model.ts"
-import { fmtKb, freeKb, HOME } from "../sys.ts"
+import { diskKb, fmtKb, freeKb, HOME } from "../sys.ts"
 import { createAnalyze } from "./analyze.ts"
 import { createClean } from "./clean.ts"
 import { fit, isChar, spans, style } from "./common.ts"
@@ -23,6 +23,8 @@ export interface Screen {
   busy: () => boolean
   /** Typing into a filter or answering a box, so digits and q are the screen's. */
   capturing: () => boolean
+  /** What the picks would free right away, in K, for the header. */
+  pickedKb?: () => number
 }
 
 export interface Context {
@@ -31,6 +33,8 @@ export interface Context {
   /** Closes the screen, then runs the items on the terminal. */
   runOnTerminal: (screen: string, items: Item[]) => void
   refreshFree: () => void
+  /** Free space on the disk, in K, -1 until df answered. */
+  free: () => number
 }
 
 const TABS: { tab: Tab; label: string }[] = [
@@ -58,7 +62,7 @@ export interface Ui {
 
 export function createUi(first: Tab, options: CleanOptions, analyzePath: string, host: Host): Ui {
   let active: Tab = first
-  let free = -1
+  let disk = { free: -1, total: -1 }
   let notice = ""
   const started = new Set<Tab>()
   const logs: string[] = []
@@ -72,11 +76,12 @@ export function createUi(first: Tab, options: CleanOptions, analyzePath: string,
       host.stop()
     },
     refreshFree: () => {
-      void freeKb().then((kb) => {
-        free = kb
+      void diskKb().then((kb) => {
+        disk = kb
         host.redraw()
       })
     },
+    free: () => disk.free,
   }
 
   const screens = new Map<Tab, Screen>()
@@ -93,6 +98,39 @@ export function createUi(first: Tab, options: CleanOptions, analyzePath: string,
     }
   }
 
+  /**
+   * The disk on the right of the header: a used meter, free of total, and what is free once the
+   * picks go. Parts drop from the left when the row is short.
+   */
+  const drawDisk = (frame: Frame, left: number, y: number, right: number, picked: number) => {
+    if (disk.free <= 0) return
+    const share = disk.total > 0 ? disk.free / disk.total : 1
+    const look: StyleInput = share < 0.1 ? style.redBold : share < 0.2 ? { fg: 3, bold: true } : style.greenBold
+    const free = `${fmtKb(disk.free)} free`
+    const total = disk.total > 0 ? ` of ${fmtKb(disk.total)}` : ""
+    const after = picked > 0 ? ` · ${fmtKb(disk.free + picked)} after` : ""
+    const meter = disk.total > 0 ? 10 : 0
+    const fits = (width: number) => right - left >= width
+    const full = meter + 1 + widthOf(free + total + after)
+    const parts: [string, StyleInput][] = [[free, look]]
+    let withMeter = false
+    if (fits(full)) {
+      parts.push([total, style.dim], [after, style.green])
+      withMeter = meter > 0
+    } else if (fits(widthOf(free + after))) {
+      parts.push([after, style.green])
+    } else if (!fits(widthOf(free))) {
+      return
+    }
+    const width = parts.reduce((sum, [value]) => sum + widthOf(value), 0) + (withMeter ? meter + 1 : 0)
+    let x = right - width
+    if (withMeter) {
+      drawMeter(frame, { x, y, columns: meter, rows: 1 }, 1 - share, { style: look, track: style.dim })
+      x += meter + 1
+    }
+    for (const [value, partLook] of parts) x = text(frame, x, y, value, partLook)
+  }
+
   const view = (frame: Frame) => {
     const screen = screens.get(active)!
     const [header, , body, detail, footer] = split(frame.rect, "rows", [1, 1, -1, 1, 1])
@@ -102,10 +140,7 @@ export function createUi(first: Tab, options: CleanOptions, analyzePath: string,
       const look: StyleInput = tab === active ? { bold: true, inverse: true } : style.dim
       x = text(frame, x, header!.y, ` ${i + 1} ${label} `, look) + 1
     })
-    if (free > 0) {
-      const label = `${fmtKb(free)} free`
-      text(frame, Math.max(x + 1, frame.rect.columns - label.length - 1), header!.y, label, style.dim)
-    }
+    drawDisk(frame, x + 2, header!.y, frame.rect.columns - 1, screen.pickedKb?.() ?? 0)
     screen.view(frame, { x: 1, y: body!.y, columns: frame.rect.columns - 2, rows: body!.rows })
     const line = notice || screen.detail()
     text(frame, 1, detail!.y, fit(line, frame.rect.columns - 2), notice ? style.yellow : style.dim)

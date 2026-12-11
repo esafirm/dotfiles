@@ -18,14 +18,16 @@ Clean options (sweep [clean] ...):
   --root DIR                  add a project root to scan (repeatable)
   --all                       include recent artifacts, but not worktrees
   --builds                    include recent build output and Gradle caches
-  --build-cache[=N]           Gradle build cache entries unused for N days (default: all)
+  --build-cache[=N]           pick Gradle build cache entries unused for N days (default: all)
   --downloads                 include old installers from ~/Downloads
   --containers                also scan sandboxed app caches (slow)
 
 In the app, 1-4 switch tabs. Clean and uninstall rows start picked, commands
 under "run these yourself" start unpicked and run on the terminal after the
-screen closes, so sudo can ask for a password. Analyze and uninstall move
-things to the Trash. Every removal is logged to ~/.local/state/sweep/history.log.
+screen closes, so sudo can ask for a password. Kept rows, like recently used
+build cache ranges, can still be picked after a confirm. Every confirm opens
+on No. Analyze and uninstall move things to the Trash. Every removal is logged
+to ~/.local/state/sweep/history.log.
 
 Worktrees under ~/.t3, ~/.herdr, ~/.claude, ~/.codex and ~/.local/share/opencode
 are scanned too. Clean ones whose commits are on a branch can go. On GitHub the

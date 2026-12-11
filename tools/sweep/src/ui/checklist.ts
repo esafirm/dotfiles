@@ -3,7 +3,7 @@ import { drawMeter, type Frame, type Key, type Rect, type StyleInput } from "tui
 import { applyQuiet, createOutcome, type Outcome, summary } from "../apply.ts"
 import { forceable, forceItem, type Item, needsTty, pickable, sectionKb, selectedItems, type Store, unforce } from "../model.ts"
 import { fmtKb, freeKb, run } from "../sys.ts"
-import { drawModal, fitLeft, isChar, moveKey, pad, padStart, scrollTo, spans, spinner, style } from "./common.ts"
+import { CONFIRM_HELP, type Confirm, confirmKey, createConfirm, drawModal, fitLeft, isChar, moveKey, pad, padStart, scrollTo, spans, spinner, style } from "./common.ts"
 
 export interface ChecklistOptions {
   /** The history log's name for removals made here. */
@@ -21,6 +21,8 @@ export interface ChecklistOptions {
   /** Esc with nothing else to close. */
   back?: () => void
   rescan?: () => void
+  /** Free space on the disk now, in K, so the confirm can say what is left after. Only for removals that free space right away. */
+  free?: () => number
 }
 
 interface Row {
@@ -39,6 +41,8 @@ export interface Checklist {
   filtering: boolean
   bySize: boolean
   confirming: boolean
+  /** The Yes/No focus of whichever box is open. */
+  confirm: Confirm
   /** The kept row whose force confirm is open. */
   forcing: Item | null
   applying: boolean
@@ -62,6 +66,7 @@ export function createChecklist(store: Store, options: ChecklistOptions): Checkl
     filtering: false,
     bySize: false,
     confirming: false,
+    confirm: createConfirm(),
     forcing: null,
     applying: false,
     message: "",
@@ -134,8 +139,8 @@ function confirmLines(list: Checklist, picked: Item[]): [string, StyleInput][] {
   }
   const forced = picked.filter((item) => item.force)
   if (forced.length > 0) out.push([`${forced.length} of them kept rows you forced`, style.yellow])
-  out.push(["", {}])
-  out.push(["y or enter: go    n or esc: back", style.dim])
+  const free = list.options.free?.() ?? -1
+  if (free > 0 && size > 0) out.push([`free space ${fmtKb(free)} now, about ${fmtKb(free + size)} after`, style.green])
   return out
 }
 
@@ -145,8 +150,6 @@ function forceLines(item: Item): [string, StyleInput][] {
     [`${item.label}${item.kb > 0 ? `  ${fmtKb(item.kb)}` : ""}`, style.bold],
     [`kept because: ${item.force?.reason ?? item.reason}`, style.dim],
     [`if it goes, ${item.force?.warning ?? ""}`, style.redBold],
-    ["", {}],
-    ["y: pick it anyway    n or esc: back", style.dim],
   ]
   return out
 }
@@ -195,21 +198,15 @@ export function checklistKeys(list: Checklist, key: Key): boolean {
     return true
   }
   if (list.confirming) {
-    if (isChar(key, "y", "Y") || key.name === "enter") {
-      void apply(list)
-    } else if (isChar(key, "n", "N", "q") || key.name === "escape") {
-      list.confirming = false
-    }
+    const answer = confirmKey(list.confirm, key)
+    if (answer === true) void apply(list)
+    else if (answer === false) list.confirming = false
     return true
   }
   if (list.forcing) {
-    // enter does not confirm here: this one takes a deliberate y
-    if (isChar(key, "y", "Y")) {
-      forceItem(list.forcing)
-      list.forcing = null
-    } else if (isChar(key, "n", "N", "q") || key.name === "escape") {
-      list.forcing = null
-    }
+    const answer = confirmKey(list.confirm, key)
+    if (answer === true) forceItem(list.forcing)
+    if (answer !== null) list.forcing = null
     return true
   }
   if (list.filtering) {
@@ -240,6 +237,7 @@ export function checklistKeys(list: Checklist, key: Key): boolean {
       if (forceable(row.item)) {
         // the cursor stays on the row the confirm is about
         list.forcing = row.item
+        list.confirm = createConfirm()
         return true
       }
       if (row.item.force && row.item.kind === "del") unforce(row.item)
@@ -303,6 +301,7 @@ export function checklistKeys(list: Checklist, key: Key): boolean {
       list.message = "nothing picked: space picks a row"
     } else {
       list.confirming = true
+      list.confirm = createConfirm()
     }
     return true
   }
@@ -328,8 +327,7 @@ function moveCursor(list: Checklist, key: Key): boolean {
 }
 
 export function checklistHelp(list: Checklist): string {
-  if (list.confirming) return "y go · n back"
-  if (list.forcing) return "y pick it anyway · n back"
+  if (list.confirming || list.forcing) return CONFIRM_HELP
   if (list.filtering) return "type to filter · enter keep · esc clear"
   const back = list.options.back ? " · esc back" : ""
   const go = list.options.verb === "run" ? "enter run" : list.options.verb === "trash" ? "enter trash" : "enter clean"
@@ -455,10 +453,11 @@ export function drawChecklist(frame: Frame, list: Checklist, rect: Rect) {
     spans(frame, { ...rect, x: rect.x + rect.columns - label.length, columns: label.length }, rect.y + 1, [[label, style.dim]], false)
   }
   if (list.confirming) {
-    drawModal(frame, { title: list.options.verb === "run" ? "Run these?" : "Go ahead?", lines: confirmLines(list, selectedItems(list.store)) })
+    const yes = list.options.verb === "run" ? "Run" : list.options.verb === "trash" ? "Trash" : "Delete"
+    drawModal(frame, { title: list.options.verb === "run" ? "Run these?" : "Go ahead?", lines: confirmLines(list, selectedItems(list.store)), confirm: list.confirm, yes })
   }
   if (list.forcing) {
-    drawModal(frame, { title: "Remove a kept row?", lines: forceLines(list.forcing) })
+    drawModal(frame, { title: "Remove a kept row?", lines: forceLines(list.forcing), confirm: list.confirm, yes: "Pick it anyway" })
   }
 }
 

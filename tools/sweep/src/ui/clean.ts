@@ -1,6 +1,6 @@
 // The clean tab: the scan streams rows in while you pick.
 import { type CleanOptions, scanClean } from "../clean.ts"
-import { createStore } from "../model.ts"
+import { createStore, selectedItems } from "../model.ts"
 import type { Context, Screen } from "./app.ts"
 import {
   type Checklist,
@@ -28,6 +28,7 @@ export function createClean(ctx: Context, options: CleanOptions): Screen {
         ctx.refreshFree()
       },
       rescan: scan,
+      free: ctx.free,
     })
     void scanClean(store, options).then(() => ctx.redraw())
     ctx.redraw()
@@ -41,6 +42,7 @@ export function createClean(ctx: Context, options: CleanOptions): Screen {
     detail: () => checklistDetail(list),
     busy: () => checklistBusy(list),
     capturing: () => checklistCapturing(list),
+    pickedKb: () => selectedItems(list.store).reduce((sum, item) => sum + (item.kind === "del" ? item.kb : 0), 0),
   }
   return screen
 }
