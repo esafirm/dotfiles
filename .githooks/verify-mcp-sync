@@ -1,10 +1,14 @@
 #!/usr/bin/env python3
-"""Verify Claude Code MCP setup matches opencode.jsonc (the source of truth).
+"""Verify Claude Code and Codex MCP setup matches opencode.jsonc (the source of truth).
 
 Checks:
-  - servers registered by setup-symlink.sh (claude_mcp lines) match opencode `mcp.servers`
+  - servers registered by setup-symlink.sh (shared_mcp lines) match opencode `mcp.servers`
+  - each line's `codex` extras match opencode: denied tools become disabled_tools,
+    the startup timeout becomes startup_timeout_sec
   - MCP permissions in .config/claude/settings.json match opencode `permissions`
   - Claude MCP_TIMEOUT covers the largest opencode startup timeout
+  - the work profile (.config/claude/work-settings.json) has the same permissions
+    and MCP_TIMEOUT as the personal settings
 """
 import argparse
 import json
@@ -18,6 +22,7 @@ ROOT = Path(__file__).resolve().parent.parent
 OPENCODE = ROOT / "opencode.jsonc"
 SETUP = ROOT / "setup-symlink.sh"
 CLAUDE_SETTINGS = ROOT / ".config/claude/settings.json"
+CLAUDE_WORK_SETTINGS = ROOT / ".config/claude/work-settings.json"
 REF = None
 
 
@@ -69,17 +74,33 @@ def opencode_to_claude(server):
     return spec
 
 
-def claude_servers():
+def shared_servers():
+    """Return {name: (claude spec, codex extras)} from the shared_mcp lines."""
     servers = {}
     for line in read_config(SETUP).splitlines():
+        # Only these lines: others may end in a `\` continuation, which shlex rejects.
+        if not line.lstrip().startswith("shared_mcp "):
+            continue
         parts = shlex.split(line, comments=True)
-        if len(parts) == 3 and parts[0] == "claude_mcp":
+        if len(parts) == 3 and parts[0] == "shared_mcp":
             spec = json.loads(parts[2])
+            codex = spec.pop("codex", {})
             spec.setdefault("type", "stdio")
             if spec.get("args") == []:
                 del spec["args"]
-            servers[parts[1]] = spec
+            servers[parts[1]] = (spec, codex)
     return servers
+
+
+def opencode_to_codex(name, server, denied):
+    extras = {}
+    tools = sorted(denied.get(name, ()))
+    if tools:
+        extras["disabled_tools"] = tools
+    startup = server.get("timeout", {}).get("startup")
+    if startup:
+        extras["startup_timeout_sec"] = -(-startup // 1000)
+    return extras
 
 
 def main():
@@ -96,21 +117,9 @@ def main():
         for name, s in opencode.get("mcp", {}).get("servers", {}).items()
         if s.get("enabled", True)
     }
-    expected = {name: opencode_to_claude(s) for name, s in oc_servers.items()}
-    actual = claude_servers()
-
-    for name in sorted(expected.keys() - actual.keys()):
-        errors.append(f"server '{name}' is in opencode.jsonc but not registered in setup-symlink.sh")
-    for name in sorted(actual.keys() - expected.keys()):
-        errors.append(f"server '{name}' is registered in setup-symlink.sh but not in opencode.jsonc")
-    for name in sorted(expected.keys() & actual.keys()):
-        if expected[name] != actual[name]:
-            errors.append(
-                f"server '{name}' differs (values redacted)"
-            )
-
     # opencode `<server>_*` / `<server>_<tool>` -> claude `mcp__<server>` / `mcp__<server>__<tool>`
     expected_perms = {"allow": set(), "deny": set()}
+    denied = {}
     for rule in opencode.get("permissions", []):
         server = next((n for n in oc_servers if rule["action"].startswith(n + "_")), None)
         if server is None or rule.get("effect") not in expected_perms:
@@ -118,6 +127,23 @@ def main():
         tool = rule["action"][len(server) + 1 :]
         claude_rule = f"mcp__{server}" if tool == "*" else f"mcp__{server}__{tool}"
         expected_perms[rule["effect"]].add(claude_rule)
+        if rule["effect"] == "deny" and tool != "*":
+            denied.setdefault(server, set()).add(tool)
+
+    expected = {
+        name: (opencode_to_claude(s), opencode_to_codex(name, s, denied)) for name, s in oc_servers.items()
+    }
+    actual = shared_servers()
+
+    for name in sorted(expected.keys() - actual.keys()):
+        errors.append(f"server '{name}' is in opencode.jsonc but not registered in setup-symlink.sh")
+    for name in sorted(actual.keys() - expected.keys()):
+        errors.append(f"server '{name}' is registered in setup-symlink.sh but not in opencode.jsonc")
+    for name in sorted(expected.keys() & actual.keys()):
+        if expected[name][0] != actual[name][0]:
+            errors.append(f"server '{name}' differs (values redacted)")
+        if expected[name][1] != actual[name][1]:
+            errors.append(f"server '{name}' codex extras differ from opencode denies or timeout")
 
     for effect, rules in expected_perms.items():
         actual_rules = {
@@ -134,8 +160,19 @@ def main():
         if timeout < startup:
             errors.append(f"claude env.MCP_TIMEOUT ({timeout}) is below opencode startup timeout ({startup})")
 
+    work = json.loads(read_config(CLAUDE_WORK_SETTINGS))
+    for effect in ("allow", "deny", "ask"):
+        personal_rules = set(settings.get("permissions", {}).get(effect, []))
+        work_rules = set(work.get("permissions", {}).get(effect, []))
+        for r in sorted(personal_rules - work_rules):
+            errors.append(f"work profile permissions.{effect} is missing '{r}'")
+        for r in sorted(work_rules - personal_rules):
+            errors.append(f"work profile permissions.{effect} has '{r}' that the personal settings lack")
+    if work.get("env", {}).get("MCP_TIMEOUT") != settings.get("env", {}).get("MCP_TIMEOUT"):
+        errors.append("work profile env.MCP_TIMEOUT differs from the personal settings")
+
     if errors:
-        print("MCP config drift between opencode and Claude:", file=sys.stderr)
+        print("MCP config drift between opencode, Claude and Codex:", file=sys.stderr)
         for e in errors:
             print(f"  - {e}", file=sys.stderr)
         return 1
@@ -146,6 +183,6 @@ def main():
 if __name__ == "__main__":
     try:
         sys.exit(main())
-    except (OSError, ValueError, KeyError, IndexError, TypeError, subprocess.CalledProcessError):
+    except (OSError, ValueError, KeyError, IndexError, TypeError, AttributeError, subprocess.CalledProcessError):
         print("verify-mcp-sync: unable to check configuration, push blocked (values redacted)", file=sys.stderr)
         sys.exit(1)

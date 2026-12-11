@@ -17,7 +17,7 @@ setup_link "$SETUP_ROOT/.tmux.conf" "$HOME/.tmux.conf"
 setup_link "$SETUP_ROOT/.config/nvim" "$HOME/.config/nvim"
 
 ## Codex
-# Codex reads ~/.codex/AGENTS.md. Its `rm` ban is a forbidden prefix_rule in ~/.codex/rules/default.rules (Codex also appends allow rules there).
+# Codex reads ~/.codex/AGENTS.md. Its MCP servers and `rm` ban are written below (Shared MCP servers, Codex rm ban).
 setup_link "$SETUP_ROOT/.agents/AGENTS.md" "$HOME/.codex/AGENTS.md"
 
 ## Gemini
@@ -37,8 +37,9 @@ else
 fi
 setup_link "$SETUP_ROOT/.agents/AGENTS.md" "$HOME/.claude/CLAUDE.md"
 if [[ -d "$HOME/.claude-work" ]]; then
-  # Work profile (CLAUDE_CONFIG_DIR, see bin/opencode-claude): the same instructions, plus a permissions-only
-  # settings file so the `rm` deny and the ai-trash allow apply there too (the personal settings.json carries model and hooks).
+  # Work profile (CLAUDE_CONFIG_DIR, used by T3's "Claude Work" and bin/opencode-claude): the same instructions,
+  # plus a settings file with the personal permissions and MCP_TIMEOUT only (the personal settings.json carries
+  # model and hooks). .githooks/verify-mcp-sync keeps those two parts equal.
   # Its skills link is set up with the other agents' below.
   setup_link "$SETUP_ROOT/.agents/AGENTS.md" "$HOME/.claude-work/CLAUDE.md"
   setup_link "$SETUP_ROOT/.config/claude/work-settings.json" "$HOME/.claude-work/settings.json"
@@ -114,37 +115,127 @@ for legacy in config appearance; do
   fi
 done
 
-# Claude's config mixes MCP servers with runtime state, so register them via CLI.
-# Keep in sync with opencode.jsonc.
-if command -v claude >/dev/null 2>&1; then
-  claude_config="${CLAUDE_CONFIG_DIR:-$HOME}/.claude.json"
-  mcp_backed_up=0
-  claude_mcp() {
-    local comparison='def defaults: .args //= [] | .env //= {}; (.mcpServers[$name] | defaults) == ($expected | defaults)'
-    # jq is optional. Without it, safely refresh entries as before.
-    if command -v jq >/dev/null 2>&1 && [[ -f "$claude_config" ]] &&
-      jq -e --arg name "$1" --argjson expected "$2" "$comparison" "$claude_config" >/dev/null 2>&1; then
-      printf '  MCP already configured: %s\n' "$1"
-      return 0
+## Links into this repo whose source is gone (renamed or removed here)
+# Move them to the setup backup instead of leaving them dangling.
+while IFS= read -r -d '' link; do
+  [[ "$(readlink -- "$link")" == "$SETUP_ROOT"/* && ! -e "$link" ]] || continue
+  setup_backup "$link"
+done < <(find "$HOME/.local/bin" "$HOME/.agents" "$HOME/.claude" "$HOME/.claude-work" "$HOME/.codex" \
+  "$HOME/.gemini" "$HOME/.config" -maxdepth 3 -type l -print0 2>/dev/null)
+
+## Shared MCP servers
+# opencode.jsonc is the source of truth. .githooks/verify-mcp-sync checks each
+# shared_mcp line against it, including the `codex` extras (Codex has no MCP
+# deny rules, so denied tools become disabled_tools there).
+# Claude's .claude.json and Codex's config.toml mix servers with runtime state,
+# so servers go in through each CLI instead of a linked file. Claude gets them
+# in both profiles: T3 runs "Claude Work" with CLAUDE_CONFIG_DIR=~/.claude-work
+# and "Claude Personal" without it, so one profile alone leaves the other bare.
+mcp_backed_up="|"
+mcp_backup_once() {
+  [[ -f "$1" ]] || return 0
+  case "$mcp_backed_up" in *"|$1|"*) return 0 ;; esac
+  setup_backup "$1" copy
+  mcp_backed_up="$mcp_backed_up$1|"
+}
+
+claude_profiles=(personal)
+[[ ! -d "$HOME/.claude-work" ]] || claude_profiles+=(work)
+# Personal must run without CLAUDE_CONFIG_DIR, even when setup runs inside a work session.
+claude_in() {
+  local profile="$1"
+  shift
+  if [[ "$profile" == personal ]]; then
+    env -u CLAUDE_CONFIG_DIR claude "$@"
+  else
+    env CLAUDE_CONFIG_DIR="$HOME/.claude-work" claude "$@"
+  fi
+}
+
+claude_mcp() {
+  local name="$1" spec="$2" profile config
+  local comparison='def defaults: .args //= [] | .env //= {}; (.mcpServers[$name] | defaults) == ($expected | defaults)'
+  for profile in "${claude_profiles[@]}"; do
+    config="$HOME/.claude.json"
+    [[ "$profile" == personal ]] || config="$HOME/.claude-work/.claude.json"
+    if [[ -f "$config" ]] &&
+      jq -e --arg name "$name" --argjson expected "$spec" "$comparison" "$config" >/dev/null 2>&1; then
+      printf '  MCP already configured (Claude %s): %s\n' "$profile" "$name"
+      continue
     fi
-    if [[ "$mcp_backed_up" == 0 ]]; then
-      if [[ -f "$claude_config" ]]; then
-        setup_backup "$claude_config" copy
-      fi
-      mcp_backed_up=1
-    fi
+    mcp_backup_once "$config"
     # remove returns nonzero for absent entries. The following add must succeed.
-    setup_run claude mcp remove -s user "$1" >/dev/null 2>&1 || true
-    setup_run claude mcp add-json -s user "$1" "$2"
-  }
-  claude_mcp android-studio '{"type":"http","url":"http://127.0.0.1:64342/stream"}'
-  claude_mcp firebase '{"type":"stdio","command":"firebase-mcp","args":["--only","crashlytics","--dir","/tmp"]}'
-  claude_mcp play-store '{"type":"stdio","command":"play-store-mcp"}'
-  claude_mcp slack '{"type":"http","url":"https://mcp.slack.com/mcp"}'
-  claude_mcp atlassian '{"type":"http","url":"https://mcp.atlassian.com/v2/mcp"}'
+    setup_run claude_in "$profile" mcp remove -s user "$name" >/dev/null 2>&1 || true
+    setup_run claude_in "$profile" mcp add-json -s user "$name" "$spec"
+  done
+}
+
+codex_home="${CODEX_HOME:-$HOME/.codex}"
+codex_mcp() {
+  local name="$1" spec="$2" config="$codex_home/config.toml" shape expected actual block
+  shape='if .url then del(.command, .args) else del(.url) end'
+  expected="$(jq -c "{url, command, args: (.args // []), disabled_tools: (.codex.disabled_tools // []),
+    startup_timeout_sec: .codex.startup_timeout_sec} | $shape" <<< "$spec")"
+  actual="$(codex mcp get "$name" --json 2>/dev/null | jq -c "{url: .transport.url, command: .transport.command,
+    args: (.transport.args // []), disabled_tools: (.disabled_tools // []),
+    startup_timeout_sec: (.startup_timeout_sec | if . == null then null else floor end)} | $shape" 2>/dev/null || true)"
+  if [[ "$expected" == "$actual" ]]; then
+    printf '  MCP already configured (Codex): %s\n' "$name"
+    return 0
+  fi
+  # `codex mcp add` can't set disabled_tools or timeouts, so write the table ourselves.
+  block="$(jq -r --arg name "$name" '
+    def arr: "[" + (map(tojson) | join(", ")) + "]";
+    "[mcp_servers.\($name)]",
+    (if .url then "url = \(.url | tojson)"
+     else "command = \(.command | tojson)", (if (.args // []) != [] then "args = \(.args | arr)" else empty end) end),
+    (if .codex.startup_timeout_sec then "startup_timeout_sec = \(.codex.startup_timeout_sec)" else empty end),
+    (if (.codex.disabled_tools // []) != [] then "disabled_tools = \(.codex.disabled_tools | arr)" else empty end)
+  ' <<< "$spec")"
+  mcp_backup_once "$config"
+  setup_run codex mcp remove "$name" >/dev/null 2>&1 || true
+  printf '  Add MCP %s to %s\n' "$name" "$config"
+  if [[ "$SETUP_DRY_RUN" != 1 ]]; then
+    mkdir -p -- "$codex_home"
+    printf '\n%s\n' "$block" >> "$config"
+  fi
+}
+
+shared_mcp() {
+  if command -v claude >/dev/null 2>&1; then
+    claude_mcp "$1" "$(jq -c 'del(.codex)' <<< "$2")"
+  fi
+  if command -v codex >/dev/null 2>&1; then
+    codex_mcp "$1" "$2"
+  fi
+}
+
+if ! command -v jq >/dev/null 2>&1; then
+  printf '  Skip shared MCP servers: jq is not installed\n'
+else
+  shared_mcp android-studio '{"type":"http","url":"http://127.0.0.1:64342/stream","codex":{"disabled_tools":["apply_patch","create_new_file","execute_terminal_command","replace_text_in_file"]}}'
+  shared_mcp firebase '{"type":"stdio","command":"firebase-mcp","args":["--only","crashlytics","--dir","/tmp"],"codex":{"startup_timeout_sec":60}}'
+  shared_mcp play-store '{"type":"stdio","command":"play-store-mcp"}'
+  shared_mcp slack '{"type":"http","url":"https://mcp.slack.com/mcp"}'
+  shared_mcp atlassian '{"type":"http","url":"https://mcp.atlassian.com/v2/mcp"}'
 fi
 
-## Dotfiles git hooks (pre-push verifies MCP sync between opencode and Claude)
+## Codex rm ban
+# Codex has no settings file for it: the ban is a forbidden prefix_rule, and
+# Codex appends its own allow rules to the same file, so replace only our line.
+codex_rules="$codex_home/rules/default.rules"
+codex_rm_rule='prefix_rule(pattern=["rm"], decision="forbidden", justification="Deletion is soft only: stage files with ai-trash <repo-relative-path>... and empty the trash only when the user says so.")'
+if [[ -d "$codex_home" ]] && ! grep -Fqx -- "$codex_rm_rule" "$codex_rules" 2>/dev/null; then
+  [[ ! -f "$codex_rules" ]] || setup_backup "$codex_rules" copy
+  printf '  Set the Codex rm rule in %s\n' "$codex_rules"
+  if [[ "$SETUP_DRY_RUN" != 1 ]]; then
+    mkdir -p -- "$(dirname -- "$codex_rules")"
+    { grep -vF 'pattern=["rm"]' "$codex_rules" 2>/dev/null || true; printf '%s\n' "$codex_rm_rule"; } > "$codex_rules.$$.tmp"
+    mv -- "$codex_rules.$$.tmp" "$codex_rules"
+  fi
+fi
+
+## Dotfiles git hooks (pre-push verifies MCP sync between opencode, Claude and Codex)
 if [[ "$(git -C "$SETUP_ROOT" config --local --get core.hooksPath || true)" != .githooks ]]; then
   git_config="$(git -C "$SETUP_ROOT" rev-parse --path-format=absolute --git-path config)"
   setup_backup "$git_config" copy
