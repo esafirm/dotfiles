@@ -14,7 +14,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = (
     "setup.sh", "setup-common.sh", "setup-symlink.sh", "setup-t3.sh", "setup-brew.sh", "setup-tools.sh",
-    "themes/setup.sh", ".config/herdr/setup.sh",
+    "themes/setup.sh", ".config/herdr/setup.sh", "bin/dotfiles-status",
     ".config/t3/settings.json", ".config/t3/client-settings.json",
     ".config/t3/themes/dotfiles.json",
 )
@@ -46,6 +46,8 @@ class SetupSafetyTest(unittest.TestCase):
             "ZSH": str(self.home / ".oh-my-zsh"), "ZSH_CUSTOM": "",
             "SETUP_DRY_RUN": "0", "SETUP_BACKUP_DIR": "",
             "PATH": f"{self.bin}:/usr/bin:/bin:/usr/sbin:/sbin",
+            # Outside HOME, so tests that expect an untouched HOME still hold.
+            "XDG_STATE_HOME": str(self.work / "state"),
             "CALL_LOG": str(self.work / "calls"),
             "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1",
             "FAKE_BREW_FORMULAE": "", "FAKE_BREW_CASKS": "",
@@ -534,3 +536,22 @@ esac
 
 if __name__ == "__main__":
     unittest.main()
+    def test_applied_steps_are_recorded_and_drift_is_reported(self):
+        status = [str(self.repo / "bin/dotfiles-status"), "--hint"]
+
+        def hint():
+            return subprocess.run(status, env=self.env, capture_output=True, text=True, check=True).stdout
+
+        self.run_setup("--only", "brew", "--dry-run")
+        self.assertFalse((self.work / "state").exists())
+        self.assertIn("setup needed for links, t3, theme, brew, plugins, tools.", hint())
+
+        self.run_setup("--only", "brew", "--yes")
+        stamp = (self.work / "state/dotfiles/applied").read_text().split()
+        self.assertEqual(stamp[0], "brew")
+        self.assertEqual(hint().count("brew"), 0)
+
+        with (self.repo / "setup-brew.sh").open("a") as script:
+            script.write("\n# changed\n")
+        self.assertIn("setup needed for links, t3, theme, brew, plugins, tools.", hint())
+

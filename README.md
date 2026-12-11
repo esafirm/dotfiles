@@ -60,6 +60,15 @@ Piped/non-interactive runs require `--yes` or `--dry-run`. Prefer this entry poi
 the lower-level setup scripts, which apply immediately without arguments and reject
 options rather than silently ignoring them.
 
+### Checking a machine
+
+Each applied step is recorded in `~/.local/state/dotfiles/applied` with the commit,
+the date, and a checksum of the step's inputs. Linked files show their current content
+already, so only the inputs a step copies or registers count (setup scripts, the T3
+config, the sweep sources). Run `dotfiles-status` to see the commit, how far it is from
+upstream (it fetches first, `--no-fetch` skips that), and which steps need a rerun.
+New interactive shells print one line when a step needs a rerun, from local state only.
+
 Safety checks (isolated homes and fake installers, no actual installs):
 `python3 -B tests/test_setup.py`.
 

@@ -1,0 +1,102 @@
+#!/usr/bin/env bash
+# Show the dotfiles commit on this machine and which setup steps need a rerun.
+# Usage: dotfiles-status [--no-fetch] [--hint]
+#   --no-fetch  Compare with upstream as of the last fetch
+#   --hint      Print one line only when something needs attention. Never fetches.
+set -euo pipefail
+source "$(dirname -- "${BASH_SOURCE[0]}")/../setup-common.sh"
+
+fetch=1
+hint=0
+for arg in "$@"; do
+  case "$arg" in
+    --no-fetch) fetch=0 ;;
+    --hint) hint=1; fetch=0 ;;
+    -h|--help) sed -n '2,5p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    *) printf 'Unknown option: %s\n' "$arg" >&2; exit 2 ;;
+  esac
+done
+
+repo() { git -C "$SETUP_ROOT" "$@"; }
+
+# Setup steps
+stale=""
+rows=""
+fingerprints="$(setup_fingerprints 2>/dev/null)" || fingerprints=""
+applied="$(cat -- "$SETUP_STATE_FILE" 2>/dev/null || true)"
+# Builtins only in this loop: the --hint run sits in shell startup.
+for step in "${SETUP_STEPS[@]}"; do
+  commit=""
+  while read -r name a b c; do
+    [[ "$name" != "$step" ]] || { commit="$a" fingerprint="$b" applied_at="$c"; }
+  done <<< "$applied"
+  if [[ -z "$commit" ]]; then
+    stale="$stale $step"
+    printf -v row '%-8s %-9s %-17s %s' "$step" - - 'never run'
+    rows="$rows$row"$'\n'
+    continue
+  fi
+  current=""
+  while read -r name sum; do [[ "$name" != "$step" ]] || current="$sum"; done <<< "$fingerprints"
+  if [[ "$fingerprint" == - || -z "$current" ]]; then
+    state=unknown
+  elif [[ "$fingerprint" == "$current" ]]; then
+    state='up to date'
+  else
+    state='needs setup'
+    stale="$stale $step"
+  fi
+  printf -v row '%-8s %-9s %-17s %s' "$step" "$commit" "$applied_at" "$state"
+  rows="$rows$row"$'\n'
+done
+
+# Upstream
+upstream="$(repo rev-parse --abbrev-ref --symbolic-full-name '@{u}' 2>/dev/null || true)"
+ahead=0
+behind=0
+fetch_note=""
+if [[ -n "$upstream" ]]; then
+  if (( fetch )); then
+    GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND="${GIT_SSH_COMMAND:-ssh} -o BatchMode=yes -o ConnectTimeout=5" \
+      repo fetch --quiet 2>/dev/null || fetch_note=' (fetch failed, as of the last fetch)'
+  else
+    fetch_note=' (as of the last fetch)'
+  fi
+  read -r ahead behind < <(repo rev-list --left-right --count 'HEAD...@{u}' 2>/dev/null || echo '0 0')
+fi
+
+if (( hint )); then
+  message=""
+  stale="${stale# }"
+  [[ -z "$stale" ]] || message="setup needed for ${stale// /, }"
+  (( behind == 0 )) || message="${message:+$message, }$behind commits behind $upstream"
+  [[ -z "$message" ]] || printf 'dotfiles: %s. Run dotfiles-status for details.\n' "$message"
+  exit 0
+fi
+
+head="$(repo rev-parse -q --verify --short HEAD 2>/dev/null || echo none)"
+branch="$(repo branch --show-current 2>/dev/null || true)"
+changes=""
+[[ -z "$(repo status --porcelain --untracked-files=no 2>/dev/null)" ]] || changes=', with uncommitted changes'
+printf 'Dotfiles  %s\n' "$SETUP_ROOT"
+printf 'Commit    %s on %s%s\n' "$head" "${branch:-detached HEAD}" "$changes"
+if [[ -z "$upstream" ]]; then
+  printf 'Upstream  none\n'
+elif (( ahead == 0 && behind == 0 )); then
+  printf 'Upstream  %s: up to date%s\n' "$upstream" "$fetch_note"
+else
+  printf 'Upstream  %s: %s behind, %s ahead%s\n' "$upstream" "$behind" "$ahead" "$fetch_note"
+fi
+printf '\n%-8s %-9s %-17s %s\n%s' Step Applied When Status "$rows"
+[[ "$rows" != *'+ '* ]] || printf '(+ after a commit: applied with uncommitted changes)\n'
+
+(( behind == 0 )) || printf '\nPull: git -C %s pull, then check again\n' "$SETUP_ROOT"
+stale="${stale# }"
+if [[ "$stale" == "${SETUP_STEPS[*]}" ]]; then
+  printf '\nRun: %s/setup.sh\n' "$SETUP_ROOT"
+elif [[ -n "$stale" ]]; then
+  printf '\nRun:\n'
+  for step in $stale; do
+    printf '  %s/setup.sh --only %s\n' "$SETUP_ROOT" "$step"
+  done
+fi
