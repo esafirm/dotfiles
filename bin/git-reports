@@ -37,6 +37,10 @@ target_of() {  # target_of <name> -> the file to open, read or time
   if [[ -d "$R/$1" ]]; then echo "$R/$1/report.html"; else echo "$R/$1"; fi
 }
 
+mtime_of() {  # mtime_of <file> -> epoch seconds. GNU stat first: on Linux `stat -f` means file system status.
+  stat -c %Y "$1" 2>/dev/null || stat -f %m "$1"
+}
+
 names() {  # newest first, by the mtime of the entry's own file
   local p n m
   for p in "$R"/*; do
@@ -46,7 +50,7 @@ names() {  # newest first, by the mtime of the entry's own file
     elif [[ ! -f "$p/report.html" ]]; then
       continue
     fi
-    m=$(stat -f %m "$(target_of "$n")")
+    m=$(mtime_of "$(target_of "$n")")
     printf '%s\t%s\n' "$m" "$n"
   done | sort -rn | cut -f2-
 }
@@ -154,7 +158,7 @@ rows() {
         [[ "$hay" == *"$(printf '%s' "$t" | tr '[:upper:]' '[:lower:]')"* ]] || continue 2
       done
     fi
-    age=$(age_of "$(stat -f %m "$(target_of "$n")")")
+    age=$(age_of "$(mtime_of "$(target_of "$n")")")
     kind=$(kind_of "$n")
     lead=""; [[ "$mode" == fzf ]] && lead="$n"$'\t'
     num=""; [[ "$mode" == fzf ]] || num=$(printf ' %3d' "$i")

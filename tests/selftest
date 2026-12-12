@@ -1,0 +1,157 @@
+#!/usr/bin/env bash
+# Check that this repo works on this machine: macOS, or Linux such as a Steam Deck.
+# Usage: tests/selftest [--steamdeck]
+#   (no option)  Run here, against a throwaway copy of the repo: unit tests, hook
+#                checks, a scan for macOS-only shell idioms, and a real
+#                `setup.sh --only links` into a throwaway home, with and without jq.
+#                A second setup run must change nothing.
+#   --steamdeck  Run the same inside an x86_64 Arch Linux container (SteamOS is
+#                Arch based) as user `deck`. Needs Docker. Emulated on Apple silicon.
+# Nothing outside the throwaway copy and home is written. Git-ignored files,
+# such as `secrets`, are never copied.
+set -euo pipefail
+
+root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
+mode=native
+case "${1:-}" in
+  "") ;;
+  --steamdeck) mode=steamdeck ;;
+  -h|--help) sed -n '2,11p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+  *) printf 'Unknown option: %s\n' "$1" >&2; exit 2 ;;
+esac
+
+# Tracked and new files that exist on disk. Ignored files never leave this repo.
+repo_tar() {
+  local flags=()
+  # bsdtar (macOS) adds Apple metadata headers that GNU tar warns about.
+  if tar --version 2>/dev/null | grep -q bsdtar; then flags=(--no-xattrs --no-mac-metadata); fi
+  # Inside the --steamdeck container the source is already a filtered copy without .git.
+  if ! git -C "$root" rev-parse --git-dir >/dev/null 2>&1; then
+    COPYFILE_DISABLE=1 tar -C "$root" ${flags[@]+"${flags[@]}"} -cf - .
+    return
+  fi
+  git -C "$root" ls-files -z -co --exclude-standard |
+    while IFS= read -r -d '' file; do
+      [[ -e "$root/$file" || -L "$root/$file" ]] && printf '%s\0' "$file"
+    done |
+    COPYFILE_DISABLE=1 tar -C "$root" ${flags[@]+"${flags[@]}"} --null -T - -cf -
+}
+
+if [[ "$mode" == steamdeck ]]; then
+  command -v docker >/dev/null 2>&1 || { printf 'Docker is required for --steamdeck.\n' >&2; exit 1; }
+  image=dotfiles-selftest-steamdeck
+  if ! docker image inspect "$image" >/dev/null 2>&1; then
+    printf '==> Building %s (once)\n' "$image"
+    # pacman's download sandbox needs seccomp, which x86_64 emulation lacks.
+    docker build --platform linux/amd64 -t "$image" - <<'EOF'
+FROM archlinux:latest
+RUN pacman --disable-sandbox -Syu --noconfirm --needed python git jq zsh && pacman -Scc --noconfirm
+RUN useradd -m deck
+USER deck
+WORKDIR /home/deck
+EOF
+  fi
+  repo_tar | docker run --rm -i --platform linux/amd64 "$image" \
+    bash -c 'mkdir -p ~/dotfiles && tar -xf - -C ~/dotfiles && ~/dotfiles/tests/selftest'
+  exit
+fi
+
+work="$(mktemp -d "${TMPDIR:-/tmp}/dotfiles-selftest.XXXXXX")"
+copy="$work/dotfiles"
+mkdir -p "$copy"
+repo_tar | tar -xf - -C "$copy"
+# The skills hook reads HEAD, so give the copy a commit of its own.
+git -C "$copy" init -q
+git -C "$copy" add -A
+git -C "$copy" -c user.name=selftest -c user.email=selftest@localhost -c commit.gpgsign=false commit -qm selftest
+printf 'Self-test on %s %s, copy in %s\n' "$(uname -s)" "$(uname -m)" "$work"
+
+failed=()
+step() {
+  local name="$1"
+  shift
+  printf '\n==> %s\n' "$name"
+  if "$@"; then
+    printf 'ok\n'
+  else
+    printf 'FAILED: %s\n' "$name"
+    failed+=("$name")
+  fi
+}
+
+unit_tests() (cd "$copy" && python3 -B -m unittest discover -s tests -q 2>&1 | tail -3; exit "${PIPESTATUS[0]}")
+
+hook_checks() {
+  python3 -I "$copy/.githooks/verify-content" --self-test &&
+    python3 -I "$copy/.githooks/verify-mcp-sync" &&
+    (cd "$copy" && bash .githooks/verify-skills) && printf 'skills ok\n'
+}
+
+# Idioms that only work on macOS. GNU stat reads `-f` as "file system status",
+# so `stat -f` is fine only after a `stat -c` attempt on the same line.
+portable_shell() {
+  local hits
+  # Comments are dropped before matching. This script is skipped: it names the idioms.
+  hits="$(cd "$copy" && awk -v bad="sed -i ''|stat -f|date -[vj] " -v ok='stat -c [^|]*[|][|] *stat -f' '
+    FNR == 1 && /^#!/ && !/sh$/ && !/sh / { nextfile }
+    { code = $0; sub(/(^|[ \t])#.*/, "", code) }
+    code ~ bad && code !~ ok { print FILENAME ":" FNR ": " $0 }
+  ' setup*.sh bin/* scripts/* .githooks/* 2>/dev/null)"
+  [[ -z "$hits" ]] || { printf '%s\n' "$hits"; return 1; }
+  printf 'no macOS-only idioms\n'
+}
+
+# A real links step into a throwaway home. claude, codex and agy stay off PATH,
+# so only setup's own logic runs. With jq=0, a failing jq stands in for a missing one.
+setup_links() {
+  local label="$1" with_jq="$2" home="$work/home-$1" bin="$work/bin-$1" tool first second dangling
+  mkdir -p "$home" "$bin"
+  for tool in git python3; do ln -s "$(command -v "$tool")" "$bin/$tool"; done
+  if [[ "$with_jq" == 1 ]]; then
+    ln -s "$(command -v jq)" "$bin/jq"
+  else
+    printf '#!/bin/sh\nexit 127\n' > "$bin/jq"
+    chmod +x "$bin/jq"
+  fi
+  # A plain agy settings file makes setup merge into it instead of linking,
+  # which runs its stat and chmod calls. agy's own keys and the mode must survive.
+  local agy="$home/.gemini/antigravity-cli/settings.json" mode
+  mkdir -p "$(dirname -- "$agy")"
+  printf '{"model":"selftest"}\n' > "$agy"
+  chmod 600 "$agy"
+  run_setup() {
+    env -i HOME="$home" PATH="$bin:/usr/bin:/bin:/usr/sbin:/sbin" LANG=C TMPDIR="$work" \
+      bash "$copy/setup.sh" --only links --yes 2>&1
+  }
+  first="$(run_setup)" || { printf '%s\n' "$first"; return 1; }
+  second="$(run_setup)" || { printf '%s\n' "$second"; return 1; }
+  if grep -E '^ +(Back up|Link |Write |Add MCP|Set the )' <<< "$second"; then
+    printf 'The second run changed the lines above.\n'
+    return 1
+  fi
+  mode="$(stat -c %a "$agy" 2>/dev/null || stat -f %Lp "$agy")"
+  [[ "$mode" == 600 ]] || { printf 'agy settings mode changed to %s\n' "$mode"; return 1; }
+  grep -q '"model": *"selftest"' "$agy" || { printf 'agy settings lost its own keys\n'; return 1; }
+  if [[ "$with_jq" == 1 ]] && ! grep -q '"deny"' "$agy"; then
+    printf 'agy settings did not get the permissions\n'
+    return 1
+  fi
+  dangling="$(find "$home" -type l ! -exec test -e {} \; -print)"
+  [[ -z "$dangling" ]] || { printf 'Dangling links:\n%s\n' "$dangling"; return 1; }
+  printf '%s links in place\n' "$(find "$home" -type l | wc -l | tr -d ' ')"
+}
+
+step "Unit tests" unit_tests
+step "Hook checks" hook_checks
+step "Portable shell" portable_shell
+if command -v jq >/dev/null 2>&1; then
+  step "Setup links (jq)" setup_links jq 1
+fi
+step "Setup links (no jq)" setup_links nojq 0
+
+if (( ${#failed[@]} )); then
+  printf '\nSelf-test FAILED: %s\n' "$(IFS=,; printf '%s' "${failed[*]}" | sed 's/,/, /g')"
+  printf 'Copy and homes kept in %s\n' "$work"
+  exit 1
+fi
+printf '\nSelf-test passed on %s %s\n' "$(uname -s)" "$(uname -m)"

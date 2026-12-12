@@ -111,7 +111,7 @@ if [[ -f "$client_settings" ]]; then
     if [[ "$SETUP_DRY_RUN" != 1 ]]; then
       client_temp="$client_settings.$$.tmp"
       printf '%s\n' "$client_updated" > "$client_temp"
-      chmod "$(stat -f %Lp "$client_settings" 2>/dev/null || stat -c %a "$client_settings" 2>/dev/null || echo 600)" "$client_temp"
+      chmod "$(stat -c %a "$client_settings" 2>/dev/null || stat -f %Lp "$client_settings" 2>/dev/null || echo 600)" "$client_temp"
       mv -- "$client_temp" "$client_settings"
     fi
   fi
@@ -134,6 +134,6 @@ printf '  Write %s\n' "$settings"
 if [[ "$SETUP_DRY_RUN" != 1 ]]; then
   temp="$settings.$$.tmp"
   printf '%s\n' "$updated" > "$temp"
-  chmod "$(stat -f %Lp "$settings" 2>/dev/null || stat -c %a "$settings" 2>/dev/null || echo 600)" "$temp"
+  chmod "$(stat -c %a "$settings" 2>/dev/null || stat -f %Lp "$settings" 2>/dev/null || echo 600)" "$temp"
   mv -- "$temp" "$settings"
 fi

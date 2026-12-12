@@ -72,6 +72,20 @@ New interactive shells print one line when a step needs a rerun, from local stat
 Safety checks (isolated homes and fake installers, no actual installs):
 `python3 -B tests/test_setup.py`.
 
+### Self-test (macOS and Linux, Steam Deck included)
+
+`tests/selftest` checks that the repo works on the machine it runs on. It copies the
+repo to a throwaway folder (git-ignored files such as `secrets` are never copied) and
+runs the unit tests, the hook checks, a scan for macOS-only shell idioms
+(`sed -i ''`, a bare `stat -f`, `date -v`), and a real `setup.sh --only links` into a
+throwaway home, once with `jq` and once without. A second setup run must change
+nothing, no link may dangle, and agy's settings must keep their own keys and mode.
+
+`tests/selftest --steamdeck` runs the same in an x86_64 Arch Linux container as user
+`deck`, since SteamOS is Arch based. It needs Docker (OrbStack works) and builds the
+`dotfiles-selftest-steamdeck` image on first use. On Apple silicon it runs under
+emulation and takes a few minutes. On the Deck itself, run `tests/selftest` directly.
+
 ## VScode 
 
 > We do have an instruction in the README file in `/vscode` 
