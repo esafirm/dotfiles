@@ -21,11 +21,33 @@ setup_link "$SETUP_ROOT/.config/nvim" "$HOME/.config/nvim"
 setup_link "$SETUP_ROOT/.agents/AGENTS.md" "$HOME/.codex/AGENTS.md"
 
 ## Gemini
-setup_link "$SETUP_ROOT/.gemini/settings.json" "$HOME/.gemini/settings.json"
-setup_link "$SETUP_ROOT/.gemini/projects.json" "$HOME/.gemini/projects.json"
 setup_link "$SETUP_ROOT/.agents/AGENTS.md" "$HOME/.gemini/GEMINI.md"
-setup_link "$SETUP_ROOT/.gemini/antigravity-cli/settings.json" "$HOME/.gemini/antigravity-cli/settings.json"
-setup_link "$SETUP_ROOT/.gemini/extensions/extension-enablement.json" "$HOME/.gemini/extensions/extension-enablement.json"
+# agy saves its settings by replacing the file, which turns a link into a plain file.
+# So the repo copy only seeds a new machine. Later runs write just the keys this repo
+# owns (permissions, enableTelemetry) and leave agy's own (model, trusted workspaces,
+# toolPermission) alone. T3's agy runs ACP from its own home and is not touched,
+# because where ACP reads permissions is not confirmed yet.
+agy_settings="$HOME/.gemini/antigravity-cli/settings.json"
+agy_repo="$SETUP_ROOT/.gemini/antigravity-cli/settings.json"
+agy_owned='.permissions == $repo[0].permissions and .enableTelemetry == $repo[0].enableTelemetry'
+if [[ ! -f "$agy_repo" ]]; then
+  printf '  Skip missing source: %s\n' "$agy_repo"
+elif [[ ! -e "$agy_settings" && ! -L "$agy_settings" ]] || [[ "$agy_settings" -ef "$agy_repo" ]]; then
+  setup_link "$agy_repo" "$agy_settings"
+elif ! jq -n . >/dev/null 2>&1; then
+  printf '  Skip agy permissions: jq is not installed\n'
+elif jq -e --slurpfile repo "$agy_repo" "$agy_owned" "$agy_settings" >/dev/null 2>&1; then
+  printf '  Already in place: agy permissions in %s\n' "$agy_settings"
+else
+  setup_backup "$agy_settings" copy
+  printf '  Write agy permissions into %s\n' "$agy_settings"
+  if [[ "$SETUP_DRY_RUN" != 1 ]]; then
+    jq --slurpfile repo "$agy_repo" '.permissions = $repo[0].permissions | .enableTelemetry = $repo[0].enableTelemetry' \
+      "$agy_settings" > "$agy_settings.$$.tmp"
+    chmod "$(stat -c %a "$agy_settings" 2>/dev/null || stat -f %Lp "$agy_settings" 2>/dev/null || echo 600)" "$agy_settings.$$.tmp"
+    mv -- "$agy_settings.$$.tmp" "$agy_settings"
+  fi
+fi
 setup_link "$SETUP_ROOT/.gemini/config/mcp_config.json" "$HOME/.gemini/config/mcp_config.json"
 
 ## Claude Code
@@ -125,18 +147,19 @@ done < <(find "$HOME/.local/bin" "$HOME/.agents" "$HOME/.claude" "$HOME/.claude-
 
 ## Shared MCP servers
 # opencode.jsonc is the source of truth. .githooks/verify-mcp-sync checks each
-# shared_mcp line against it, including the `codex` extras (Codex has no MCP
-# deny rules, so denied tools become disabled_tools there).
+# shared_mcp line against it: `shared_mcp NAME CLAUDE_JSON [CODEX_EXTRAS_JSON]`.
+# Codex has no MCP deny rules, so denied tools become disabled_tools there.
 # Claude's .claude.json and Codex's config.toml mix servers with runtime state,
 # so servers go in through each CLI instead of a linked file. Claude gets them
 # in both profiles: T3 runs "Claude Work" with CLAUDE_CONFIG_DIR=~/.claude-work
 # and "Claude Personal" without it, so one profile alone leaves the other bare.
+# jq is optional for Claude (without it, entries are refreshed) and required for Codex.
 mcp_backed_up="|"
 mcp_backup_once() {
-  [[ -f "$1" ]] || return 0
   case "$mcp_backed_up" in *"|$1|"*) return 0 ;; esac
-  setup_backup "$1" copy
+  # Mark it even when absent, so a file this run creates is never backed up mid-run.
   mcp_backed_up="$mcp_backed_up$1|"
+  [[ ! -f "$1" ]] || setup_backup "$1" copy
 }
 
 claude_profiles=(personal)
@@ -172,10 +195,11 @@ claude_mcp() {
 
 codex_home="${CODEX_HOME:-$HOME/.codex}"
 codex_mcp() {
-  local name="$1" spec="$2" config="$codex_home/config.toml" shape expected actual block
+  local name="$1" spec="$2" extras="${3:-"{}"}" config="$codex_home/config.toml" shape expected actual block
   shape='if .url then del(.command, .args) else del(.url) end'
-  expected="$(jq -c "{url, command, args: (.args // []), disabled_tools: (.codex.disabled_tools // []),
-    startup_timeout_sec: .codex.startup_timeout_sec} | $shape" <<< "$spec")"
+  expected="$(jq -nc --argjson s "$spec" --argjson x "$extras" "{url: \$s.url, command: \$s.command,
+    args: (\$s.args // []), disabled_tools: (\$x.disabled_tools // []),
+    startup_timeout_sec: \$x.startup_timeout_sec} | $shape")"
   actual="$(codex mcp get "$name" --json 2>/dev/null | jq -c "{url: .transport.url, command: .transport.command,
     args: (.transport.args // []), disabled_tools: (.disabled_tools // []),
     startup_timeout_sec: (.startup_timeout_sec | if . == null then null else floor end)} | $shape" 2>/dev/null || true)"
@@ -184,14 +208,14 @@ codex_mcp() {
     return 0
   fi
   # `codex mcp add` can't set disabled_tools or timeouts, so write the table ourselves.
-  block="$(jq -r --arg name "$name" '
+  block="$(jq -nr --arg name "$name" --argjson s "$spec" --argjson x "$extras" '
     def arr: "[" + (map(tojson) | join(", ")) + "]";
     "[mcp_servers.\($name)]",
-    (if .url then "url = \(.url | tojson)"
-     else "command = \(.command | tojson)", (if (.args // []) != [] then "args = \(.args | arr)" else empty end) end),
-    (if .codex.startup_timeout_sec then "startup_timeout_sec = \(.codex.startup_timeout_sec)" else empty end),
-    (if (.codex.disabled_tools // []) != [] then "disabled_tools = \(.codex.disabled_tools | arr)" else empty end)
-  ' <<< "$spec")"
+    (if $s.url then "url = \($s.url | tojson)"
+     else "command = \($s.command | tojson)", (if ($s.args // []) != [] then "args = \($s.args | arr)" else empty end) end),
+    (if $x.startup_timeout_sec then "startup_timeout_sec = \($x.startup_timeout_sec)" else empty end),
+    (if ($x.disabled_tools // []) != [] then "disabled_tools = \($x.disabled_tools | arr)" else empty end)
+  ')"
   mcp_backup_once "$config"
   setup_run codex mcp remove "$name" >/dev/null 2>&1 || true
   printf '  Add MCP %s to %s\n' "$name" "$config"
@@ -203,22 +227,22 @@ codex_mcp() {
 
 shared_mcp() {
   if command -v claude >/dev/null 2>&1; then
-    claude_mcp "$1" "$(jq -c 'del(.codex)' <<< "$2")"
+    claude_mcp "$1" "$2"
   fi
   if command -v codex >/dev/null 2>&1; then
-    codex_mcp "$1" "$2"
+    if jq -n . >/dev/null 2>&1; then
+      codex_mcp "$@"
+    else
+      printf '  Skip Codex MCP %s: jq is not installed\n' "$1"
+    fi
   fi
 }
 
-if ! command -v jq >/dev/null 2>&1; then
-  printf '  Skip shared MCP servers: jq is not installed\n'
-else
-  shared_mcp android-studio '{"type":"http","url":"http://127.0.0.1:64342/stream","codex":{"disabled_tools":["apply_patch","create_new_file","execute_terminal_command","replace_text_in_file"]}}'
-  shared_mcp firebase '{"type":"stdio","command":"firebase-mcp","args":["--only","crashlytics","--dir","/tmp"],"codex":{"startup_timeout_sec":60}}'
-  shared_mcp play-store '{"type":"stdio","command":"play-store-mcp"}'
-  shared_mcp slack '{"type":"http","url":"https://mcp.slack.com/mcp"}'
-  shared_mcp atlassian '{"type":"http","url":"https://mcp.atlassian.com/v2/mcp"}'
-fi
+shared_mcp android-studio '{"type":"http","url":"http://127.0.0.1:64342/stream"}' '{"disabled_tools":["apply_patch","create_new_file","execute_terminal_command","replace_text_in_file"]}'
+shared_mcp firebase '{"type":"stdio","command":"firebase-mcp","args":["--only","crashlytics","--dir","/tmp"]}' '{"startup_timeout_sec":60}'
+shared_mcp play-store '{"type":"stdio","command":"play-store-mcp"}'
+shared_mcp slack '{"type":"http","url":"https://mcp.slack.com/mcp"}'
+shared_mcp atlassian '{"type":"http","url":"https://mcp.atlassian.com/v2/mcp"}'
 
 ## Codex rm ban
 # Codex has no settings file for it: the ban is a forbidden prefix_rule, and

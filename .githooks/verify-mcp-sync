@@ -3,16 +3,15 @@
 
 Checks:
   - servers registered by setup-symlink.sh (shared_mcp lines) match opencode `mcp.servers`
-  - each line's `codex` extras match opencode: denied tools become disabled_tools,
-    the startup timeout becomes startup_timeout_sec
+  - each line's Codex extras (optional 4th argument) match opencode: denied tools
+    become disabled_tools, the startup timeout becomes startup_timeout_sec
   - MCP permissions in .config/claude/settings.json match opencode `permissions`
   - Claude Bash rules match opencode `shell` rules
   - Claude MCP_TIMEOUT covers the largest opencode startup timeout
   - the work profile (.config/claude/work-settings.json) has the same permissions
     and MCP_TIMEOUT as the personal settings
-  - agy (.gemini/config/mcp_config.json) and Gemini CLI (.gemini/settings.json)
-    list the shared servers plus GEMINI_ONLY. Gemini CLI turns denies into
-    excludeTools and trusts a server only when every tool is allowed.
+  - agy (.gemini/config/mcp_config.json) lists the shared servers, and may add
+    GEMINI_ONLY ones
   - agy's mcp(...) permissions match opencode
 """
 import argparse
@@ -30,8 +29,7 @@ CLAUDE_SETTINGS = ROOT / ".config/claude/settings.json"
 CLAUDE_WORK_SETTINGS = ROOT / ".config/claude/work-settings.json"
 AGY_MCP = ROOT / ".gemini/config/mcp_config.json"
 AGY_SETTINGS = ROOT / ".gemini/antigravity-cli/settings.json"
-GEMINI_SETTINGS = ROOT / ".gemini/settings.json"
-# Servers only Gemini and agy get. Both files must list them the same way.
+# Servers only agy gets.
 GEMINI_ONLY = {"android-studio-debugger"}
 # opencode shell rules with no Claude counterpart: `ask *` is Claude's default,
 # and review-pr.sh is opencode's own /review-pr command.
@@ -95,9 +93,9 @@ def shared_servers():
         if not line.lstrip().startswith("shared_mcp "):
             continue
         parts = shlex.split(line, comments=True)
-        if len(parts) == 3 and parts[0] == "shared_mcp":
+        if len(parts) in (3, 4) and parts[0] == "shared_mcp":
             spec = json.loads(parts[2])
-            codex = spec.pop("codex", {})
+            codex = json.loads(parts[3]) if len(parts) == 4 else {}
             spec.setdefault("type", "stdio")
             if spec.get("args") == []:
                 del spec["args"]
@@ -155,7 +153,6 @@ def main():
     expected_agy = {e: set() for e in effects}
     expected_bash = {e: set() for e in effects}
     denied = {}
-    asked = set()
     for rule in opencode.get("permissions", []):
         effect = rule.get("effect")
         if effect not in effects:
@@ -173,8 +170,6 @@ def main():
         expected_agy[effect].add(f"mcp({server}/{tool})")
         if effect == "deny" and tool != "*":
             denied.setdefault(server, set()).add(tool)
-        if effect == "ask":
-            asked.add(server)
     # `x` and `x *` together are one Claude prefix rule.
     for rules in expected_bash.values():
         rules -= {r[:-3] + ")" for r in rules if r.endswith(":*)")}
@@ -223,28 +218,13 @@ def main():
             errors.append(f"permission '{r}' in agy permissions.{effect} has no opencode counterpart")
 
     agy_servers = json.loads(read_config(AGY_MCP)).get("mcpServers", {})
-    gemini_servers = json.loads(read_config(GEMINI_SETTINGS)).get("mcpServers", {})
-    for label, servers in (("agy mcp_config.json", agy_servers), ("Gemini settings.json", gemini_servers)):
-        for name in sorted((oc_servers.keys() | GEMINI_ONLY) - servers.keys()):
-            errors.append(f"server '{name}' missing from {label}")
-        for name in sorted(servers.keys() - oc_servers.keys() - GEMINI_ONLY):
-            errors.append(f"server '{name}' in {label} is neither shared nor in GEMINI_ONLY")
-    for name in sorted(GEMINI_ONLY & agy_servers.keys() & gemini_servers.keys()):
-        if agy_servers[name] != gemini_servers[name]:
-            errors.append(f"Gemini-only server '{name}' differs between agy and Gemini settings")
+    for name in sorted(oc_servers.keys() - agy_servers.keys()):
+        errors.append(f"server '{name}' missing from agy mcp_config.json")
+    for name in sorted(agy_servers.keys() - oc_servers.keys() - GEMINI_ONLY):
+        errors.append(f"server '{name}' in agy mcp_config.json is neither shared nor in GEMINI_ONLY")
     for name in sorted(oc_servers.keys() & agy_servers.keys()):
         if agy_servers[name] != opencode_to_agy(oc_servers[name]):
             errors.append(f"server '{name}' in agy mcp_config.json differs (values redacted)")
-    for name in sorted(oc_servers.keys() & gemini_servers.keys()):
-        spec = dict(gemini_servers[name])
-        trust = spec.pop("trust", False)
-        exclude = sorted(spec.pop("excludeTools", []))
-        if spec != opencode_to_agy(oc_servers[name]):
-            errors.append(f"server '{name}' in Gemini settings.json differs (values redacted)")
-        if exclude != sorted(denied.get(name, ())):
-            errors.append(f"server '{name}' in Gemini settings.json: excludeTools differ from opencode denies")
-        if trust != (f"mcp__{name}" in expected_perms["allow"] and name not in asked):
-            errors.append(f"server '{name}' in Gemini settings.json: trust should be set only when every tool is allowed")
 
     startup = max((s.get("timeout", {}).get("startup", 0) for s in oc_servers.values()), default=0)
     if startup:

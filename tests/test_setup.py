@@ -1,5 +1,6 @@
 """Safety regressions. Fixtures are retained in the session temp dir for inspection."""
 
+import glob
 import json
 import os
 from pathlib import Path
@@ -45,9 +46,9 @@ class SetupSafetyTest(unittest.TestCase):
             "CLAUDE_CONFIG_DIR": "",
             "ZSH": str(self.home / ".oh-my-zsh"), "ZSH_CUSTOM": "",
             "SETUP_DRY_RUN": "0", "SETUP_BACKUP_DIR": "",
-            "PATH": f"{self.bin}:/usr/bin:/bin:/usr/sbin:/sbin",
             # Outside HOME, so tests that expect an untouched HOME still hold.
             "XDG_STATE_HOME": str(self.work / "state"),
+            "PATH": f"{self.bin}:/usr/bin:/bin:/usr/sbin:/sbin",
             "CALL_LOG": str(self.work / "calls"),
             "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1",
             "FAKE_BREW_FORMULAE": "", "FAKE_BREW_CASKS": "",
@@ -126,7 +127,9 @@ PY
         return path.read_text() if path.exists() else ""
 
     def backup_for(self, path):
-        matches = list((self.home / ".dotfiles-backups").glob("*/" + str(path).lstrip("/")))
+        # glob.glob, not Path.glob: Python 3.9's Path.glob skips dangling symlinks.
+        pattern = glob.escape(str(self.home / ".dotfiles-backups")) + "/*/" + glob.escape(str(path).lstrip("/"))
+        matches = [Path(match) for match in glob.glob(pattern)]
         self.assertEqual(len(matches), 1, matches)
         return matches[0]
 
@@ -245,20 +248,24 @@ PY
         self.assertEqual(root.stat().st_mode & 0o777, 0o700)
         self.assertEqual(self.backup_for(config).read_text(), "personal\n")
 
-    def test_claude_config_override_is_backed_up_without_parent_path_traversal(self):
-        default = self.home / ".claude.json"
-        default.write_text('{"keep":"default config"}')
-        (self.work / "custom").mkdir()
-        override = self.work / "override"
-        override.mkdir()
-        config = override / ".claude.json"
-        config.write_text('{"keep":"override config"}')
-        self.env["CLAUDE_CONFIG_DIR"] = "custom/../override"
+    def test_mcp_goes_to_both_claude_profiles_and_ignores_claude_config_dir(self):
+        # T3 runs Claude Work from ~/.claude-work and Claude Personal from the default.
+        # Setup may itself run inside either, so CLAUDE_CONFIG_DIR must not pick the target.
+        personal = self.home / ".claude.json"
+        personal.write_text('{"keep":"personal config"}')
+        work = self.home / ".claude-work/.claude.json"
+        work.parent.mkdir()
+        work.write_text('{"keep":"work config"}')
+        other = self.work / "other"
+        other.mkdir()
+        self.env["CLAUDE_CONFIG_DIR"] = str(other)
         self.run_setup("--only", "links", "--yes")
-        self.assertEqual(self.backup_for(config).read_text(), '{"keep":"override config"}')
-        self.assertEqual(default.read_text(), '{"keep":"default config"}')
-        self.assertEqual(json.loads(config.read_text())["keep"], "override config")
-        self.assertEqual(len(json.loads(config.read_text())["mcpServers"]), 5)
+        for config, keep in ((personal, "personal config"), (work, "work config")):
+            self.assertEqual(json.loads(self.backup_for(config).read_text())["keep"], keep)
+            self.assertEqual(json.loads(config.read_text())["keep"], keep)
+            self.assertEqual(len(json.loads(config.read_text())["mcpServers"]), 5)
+        self.assertEqual(list(other.iterdir()), [])
+        self.assertEqual(self.calls().count("claude mcp add-json"), 10)
 
     def test_theme_is_optional_and_rerunnable_without_editing_zshrc(self):
         output = self.run_setup("--only", "theme", "--yes")
@@ -529,13 +536,6 @@ esac
         self.assertEqual(list(self.home.iterdir()), [])
         self.assertEqual(self.calls(), "")
 
-    def test_bash_syntax(self):
-        for script in (s for s in SCRIPTS if s.endswith(".sh")):
-            subprocess.run(["/bin/bash", "-n", str(self.repo / script)], check=True)
-
-
-if __name__ == "__main__":
-    unittest.main()
     def test_applied_steps_are_recorded_and_drift_is_reported(self):
         status = [str(self.repo / "bin/dotfiles-status"), "--hint"]
 
@@ -555,3 +555,10 @@ if __name__ == "__main__":
             script.write("\n# changed\n")
         self.assertIn("setup needed for links, t3, theme, brew, plugins, tools.", hint())
 
+    def test_bash_syntax(self):
+        for script in (s for s in SCRIPTS if s.endswith(".sh")):
+            subprocess.run(["/bin/bash", "-n", str(self.repo / script)], check=True)
+
+
+if __name__ == "__main__":
+    unittest.main()
