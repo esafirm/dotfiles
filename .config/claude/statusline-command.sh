@@ -1,6 +1,6 @@
 #!/bin/bash
 # Claude Code status line: model, current dir name, git branch with clean/dirty emoji, context usage.
-# Bullet-train style powerline segments. Still feeds the status JSON to Ghostex but hides its output.
+# Bullet-train style powerline segments.
 
 input=$(cat)
 
@@ -80,9 +80,4 @@ fi
 # Close the last segment.
 [ -n "$prev_bg" ] && out+=$'\e[0m\e[38;5;'"${prev_bg}"$'m'"${SEP}${RESET}"
 
-printf '%s' "$out"
-
-if [ -f "$HOME/.ghostex/hooks/agent-statusline.sh" ]; then
-  printf '%s' "$input" | "$HOME/.ghostex/hooks/agent-statusline.sh" >/dev/null 2>&1
-fi
-printf '\n'
+printf '%s\n' "$out"
