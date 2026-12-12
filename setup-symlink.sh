@@ -25,28 +25,41 @@ setup_link "$SETUP_ROOT/.agents/AGENTS.md" "$HOME/.gemini/GEMINI.md"
 # agy saves its settings by replacing the file, which turns a link into a plain file.
 # So the repo copy only seeds a new machine. Later runs write just the keys this repo
 # owns (permissions, enableTelemetry) and leave agy's own (model, trusted workspaces,
-# toolPermission) alone. T3's agy runs ACP from its own home and is not touched,
-# because where ACP reads permissions is not confirmed yet.
+# toolPermission) alone.
+# T3's agy runs `agy acp` from its own home per provider instance and reads
+# <home>/antigravity-acp/settings.json, which also holds its login. Those files get the
+# same keys, but only once T3 has created them, and are never linked.
 agy_settings="$HOME/.gemini/antigravity-cli/settings.json"
 agy_repo="$SETUP_ROOT/.gemini/antigravity-cli/settings.json"
 agy_owned='.permissions == $repo[0].permissions and .enableTelemetry == $repo[0].enableTelemetry'
+agy_merge() {  # agy_merge <live settings.json>: write the repo-owned keys, keep the rest
+  local live="$1"
+  if ! jq -n . >/dev/null 2>&1; then
+    printf '  Skip agy permissions: jq is not installed\n'
+  elif jq -e --slurpfile repo "$agy_repo" "$agy_owned" "$live" >/dev/null 2>&1; then
+    printf '  Already in place: agy permissions in %s\n' "$live"
+  else
+    setup_backup "$live" copy
+    printf '  Write agy permissions into %s\n' "$live"
+    if [[ "$SETUP_DRY_RUN" != 1 ]]; then
+      jq --slurpfile repo "$agy_repo" '.permissions = $repo[0].permissions | .enableTelemetry = $repo[0].enableTelemetry' \
+        "$live" > "$live.$$.tmp"
+      chmod "$(stat -c %a "$live" 2>/dev/null || stat -f %Lp "$live" 2>/dev/null || echo 600)" "$live.$$.tmp"
+      mv -- "$live.$$.tmp" "$live"
+    fi
+  fi
+}
 if [[ ! -f "$agy_repo" ]]; then
   printf '  Skip missing source: %s\n' "$agy_repo"
-elif [[ ! -e "$agy_settings" && ! -L "$agy_settings" ]] || [[ "$agy_settings" -ef "$agy_repo" ]]; then
-  setup_link "$agy_repo" "$agy_settings"
-elif ! jq -n . >/dev/null 2>&1; then
-  printf '  Skip agy permissions: jq is not installed\n'
-elif jq -e --slurpfile repo "$agy_repo" "$agy_owned" "$agy_settings" >/dev/null 2>&1; then
-  printf '  Already in place: agy permissions in %s\n' "$agy_settings"
 else
-  setup_backup "$agy_settings" copy
-  printf '  Write agy permissions into %s\n' "$agy_settings"
-  if [[ "$SETUP_DRY_RUN" != 1 ]]; then
-    jq --slurpfile repo "$agy_repo" '.permissions = $repo[0].permissions | .enableTelemetry = $repo[0].enableTelemetry' \
-      "$agy_settings" > "$agy_settings.$$.tmp"
-    chmod "$(stat -c %a "$agy_settings" 2>/dev/null || stat -f %Lp "$agy_settings" 2>/dev/null || echo 600)" "$agy_settings.$$.tmp"
-    mv -- "$agy_settings.$$.tmp" "$agy_settings"
+  if [[ ! -e "$agy_settings" && ! -L "$agy_settings" ]] || [[ "$agy_settings" -ef "$agy_repo" ]]; then
+    setup_link "$agy_repo" "$agy_settings"
+  else
+    agy_merge "$agy_settings"
   fi
+  for agy_t3_settings in "$HOME"/.t3/userdata/providers/antigravity/*/antigravity-acp/settings.json; do
+    if [[ -f "$agy_t3_settings" && ! -L "$agy_t3_settings" ]]; then agy_merge "$agy_t3_settings"; fi
+  done
 fi
 setup_link "$SETUP_ROOT/.gemini/config/mcp_config.json" "$HOME/.gemini/config/mcp_config.json"
 

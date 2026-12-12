@@ -454,6 +454,30 @@ esac
         self.assertNotIn("No MCP server named", output)
         self.assertEqual(self.calls().count("claude mcp add-json"), 5)
 
+    @unittest.skipUnless(shutil.which("jq"), "jq is needed to merge agy settings")
+    def test_t3_agy_acp_settings_get_shared_permissions_and_keep_login(self):
+        settings = self.home / ".t3/userdata/providers/antigravity/abc/antigravity-acp/settings.json"
+        settings.parent.mkdir(parents=True)
+        settings.write_text('{"auth":{"type":"oauth-personal"}}')
+        settings.chmod(0o600)
+        repo = {"model": "repo model", "enableTelemetry": False, "permissions": {"allow": ["command(ls)"], "deny": []}}
+        repo_settings = self.repo / ".gemini/antigravity-cli/settings.json"
+        repo_settings.parent.mkdir(parents=True)
+        repo_settings.write_text(json.dumps(repo))
+        self.run_setup("--only", "links", "--yes")
+        merged = json.loads(settings.read_text())
+        self.assertFalse(settings.is_symlink())
+        self.assertEqual(merged["auth"], {"type": "oauth-personal"})
+        self.assertEqual(merged["permissions"], repo["permissions"])
+        self.assertIs(merged["enableTelemetry"], False)
+        self.assertNotIn("model", merged)
+        self.assertEqual(settings.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(json.loads(self.backup_for(settings).read_text()), {"auth": {"type": "oauth-personal"}})
+        content = settings.read_bytes()
+        output = self.run_setup("--only", "links", "--yes")
+        self.assertEqual(settings.read_bytes(), content)
+        self.assertIn("Already in place: agy permissions in " + str(settings), output)
+
     @unittest.skipUnless(shutil.which("jq"), "jq is optional for MCP comparison")
     def test_unchanged_mcp_entries_do_not_rewrite_or_create_backups(self):
         self.run_setup("--only", "links", "--yes")
