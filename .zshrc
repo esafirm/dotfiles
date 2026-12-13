@@ -149,6 +149,9 @@ export PATH="$HOME/.maestro-runner/bin:$PATH"
 
 export PATH="$HOME/.revyl/bin:$PATH"
 
+# adsctl
+[ -f "$HOME/.adsctl/env" ] && source "$HOME/.adsctl/env"
+
 # Dotfiles setup drift: one line when a setup step needs a rerun. Local state only, no fetch.
 if [[ -o interactive && -t 1 && -x "$DOT/bin/dotfiles-status" ]]; then
     "$DOT/bin/dotfiles-status" --hint 2>/dev/null
