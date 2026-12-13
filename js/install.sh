@@ -3,6 +3,7 @@ echo 'Installing Javascript related packages…'
 modules=(
     node
     pnpm
+    @amplitude/developer-cli
 )
 
 for module in ${modules[*]}; do
