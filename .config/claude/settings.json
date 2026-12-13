@@ -123,7 +123,7 @@
   "modelSettings": {
     "claude-opus-5-5": {
       "effortLevel": "medium",
-      "autoCompactWindow": 400000
+      "autoCompactWindow": "auto"
     },
     "claude-sonnet-5-5": {
       "effortLevel": "medium"
