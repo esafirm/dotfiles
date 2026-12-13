@@ -1,6 +1,6 @@
 {
   "$schema": "https://opencode.ai/v2/cli.json",
-  "plugins": ["./plugins/claude-profile"],
+  "plugins": ["./plugins/claude-profile", "./herdr-opencode"],
   "theme": {
     "name": "opencode"
   },
@@ -11,7 +11,7 @@
     "sidebar": "hide",
     "scrollbar": false,
     "thinking": "hide",
-    "permissions": "prompt"
+    "permissions": "autoaccept"
   },
   "animations": true,
   "debug": {
