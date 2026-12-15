@@ -1,0 +1,49 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# OpenCode with the Our Free Model gateway (bin/ofm) as the `ofm` provider.
+# T3 runs this as the "Free Models" provider, separate from the main OpenCode
+# one, so OFM is never a model pick away in BandLab work. Personal projects only.
+#
+# OFM's roster changes upstream, so the model list is read from the running
+# service at each launch instead of being written into opencode.jsonc.
+
+ofm="$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")/ofm"
+
+if "$ofm" start; then
+  base="$("$ofm" url)"
+  OFM_API_KEY="$("$ofm" key)"
+  export OFM_API_KEY
+  models="$(
+    curl -sf -m 10 -H "Authorization: Bearer $OFM_API_KEY" "$base/models" |
+      jq '
+        [.data[] | {
+          # Model keys are bare IDs in OpenCode, so replace the separators OFM uses.
+          key: (.id | gsub("[/:]"; "-")),
+          value: ({modelID: .id, name: .id}
+            + (if .context_window then {limit: {context: .context_window}} else {} end)
+            + (if ((.x_ofm_capabilities // []) | index("vision"))
+               then {capabilities: {input: ["text", "image"]}} else {} end))
+        }] | from_entries'
+  )" || models='{}'
+  OPENCODE_CONFIG_CONTENT="$(
+    jq -n --arg base "$base" --argjson models "$models" '{
+      providers: {
+        ofm: {
+          name: "Our Free Model",
+          env: ["OFM_API_KEY"],
+          package: "@opencode/ai/providers/openai-compatible",
+          settings: {baseURL: $base},
+          models: $models
+        }
+      }
+    }'
+  )"
+  export OPENCODE_CONFIG_CONTENT
+  # Read by the deny policy in opencode.jsonc, so this instance lists only the ofm models.
+  export OPENCODE_DENY_PROVIDERS="*"
+else
+  printf 'opencode-free: OFM is down, starting OpenCode without it\n' >&2
+fi
+
+exec "$HOME/.local/bin/opencode-profile" "$@"

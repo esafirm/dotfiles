@@ -5,7 +5,12 @@
     { "action": "provider.use", "resource": "opencode", "effect": "allow" },
     { "action": "provider.use", "resource": "opencode-go", "effect": "allow" },
     { "action": "provider.use", "resource": "openai", "effect": "allow" },
-    { "action": "provider.use", "resource": "claude-agent", "effect": "allow" }
+    { "action": "provider.use", "resource": "claude-agent", "effect": "allow" },
+    // bin/opencode-free sets this to "*" so its instance offers only the free ofm models.
+    // Unset, it matches no provider. Policies only work here: a narrower config can't override this file.
+    { "action": "provider.use", "resource": "{env:OPENCODE_DENY_PROVIDERS}", "effect": "deny" },
+    // Defined only by bin/opencode-free.
+    { "action": "provider.use", "resource": "ofm", "effect": "allow" }
   ],
   "mcp": {
     "servers": {

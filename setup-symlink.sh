@@ -88,6 +88,8 @@ setup_link "$SETUP_ROOT/kotlin/kscripts/jenkins-cli.main.kts" "$HOME/scripts/jen
 setup_link "$SETUP_ROOT/bin/ai-trash" "$HOME/.local/bin/ai-trash"
 setup_link "$SETUP_ROOT/bin/opencode-claude" "$HOME/.local/bin/opencode-claude"
 setup_link "$SETUP_ROOT/bin/opencode-profile" "$HOME/.local/bin/opencode-profile"
+setup_link "$SETUP_ROOT/bin/opencode-free" "$HOME/.local/bin/opencode-free"
+setup_link "$SETUP_ROOT/bin/ofm" "$HOME/.local/bin/ofm"
 setup_link "$SETUP_ROOT/bin/firebase-mcp" "$HOME/.local/bin/firebase-mcp"
 setup_link "$SETUP_ROOT/bin/play-store-mcp" "$HOME/.local/bin/play-store-mcp"
 setup_link "$SETUP_ROOT/kotlin/kscripts/jenkins" "$SETUP_ROOT/bin/jenkins"

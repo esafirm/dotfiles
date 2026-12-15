@@ -1,0 +1,103 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Our Free Model local service: an OpenAI-compatible gateway on 127.0.0.1 that
+# serves OpenCode's keyless free lane, Kilo's free pool and any account channels
+# signed into from its admin page. Personal projects only, never BandLab code:
+# it spoofs the OpenCode client and sends prompts to third-party relays.
+# https://github.com/Ebony-Vinyl/dsh-our-free-model
+#
+# Pinned to a reviewed tag. Read the diff before bumping OFM_VERSION.
+# Used by opencode-free, which T3 runs as the "Free Models" provider.
+
+OFM_VERSION="${OFM_VERSION:-v3.1.0}"
+OFM_REPO="https://github.com/Ebony-Vinyl/dsh-our-free-model"
+OFM_SRC="${OFM_SRC:-$HOME/.local/share/our-free-model/$OFM_VERSION}"
+export OFM_HOME="${OFM_HOME:-$HOME/.our-free-model}"
+OFM_PORT="${OFM_PORT:-18900}"
+cli="$OFM_SRC/packages/standalone/cli.mjs"
+log="$OFM_HOME/service.log"
+
+usage() {
+  cat <<EOF
+Usage: ofm <command>
+
+  start     Start the service in the background (installs $OFM_VERSION first)
+  stop      Stop the service
+  restart   Stop, then start
+  status    Print the health report, or exit 1 when it is down
+  url       Print the API base URL
+  key       Print the API key
+  models    List the model IDs the service offers
+  admin     Print the admin page login link (one use, 10 minutes)
+  log       Follow the service log
+  install   Clone $OFM_VERSION into $OFM_SRC
+
+Data: $OFM_HOME
+EOF
+}
+
+# The service picks another port when OFM_PORT is taken, so trust the log.
+base_url() {
+  local url=""
+  [[ -f "$log" ]] && url="$(grep -oE 'http://127\.0\.0\.1:[0-9]+/v1' "$log" | tail -n 1 || true)"
+  printf '%s\n' "${url:-http://127.0.0.1:$OFM_PORT/v1}"
+}
+
+healthy() { curl -sf -m 2 "$(base_url | sed 's#/v1$##')/health"; }
+
+api_key() {
+  jq -er '.forwardKey // empty' "$OFM_HOME/settings.json" 2>/dev/null ||
+    { printf 'ofm: no API key yet, run ofm start\n' >&2; return 1; }
+}
+
+install() {
+  [[ -f "$cli" ]] && return 0
+  printf 'ofm: cloning %s %s\n' "$OFM_REPO" "$OFM_VERSION" >&2
+  mkdir -p -- "$(dirname -- "$OFM_SRC")"
+  git -c advice.detachedHead=false clone --quiet --depth 1 --branch "$OFM_VERSION" "$OFM_REPO" "$OFM_SRC"
+}
+
+start() {
+  healthy >/dev/null && return 0
+  install
+  mkdir -p -- "$OFM_HOME"
+  # --no-lan keeps inference on loopback. nohup so a closed terminal or T3 restart keeps it up.
+  nohup node "$cli" --port "$OFM_PORT" --no-lan >"$log" 2>&1 </dev/null &
+  for _ in $(seq 1 40); do
+    healthy >/dev/null && { printf 'ofm: running at %s\n' "$(base_url)" >&2; return 0; }
+    kill -0 $! 2>/dev/null || break
+    sleep 0.25
+  done
+  printf 'ofm: service did not start, see %s\n' "$log" >&2
+  tail -n 5 "$log" >&2 || true
+  return 1
+}
+
+stop() {
+  # SIGTERM lets the service release service.lock. macOS does not reclaim a stale one.
+  if pkill -TERM -f "$cli"; then
+    for _ in $(seq 1 20); do pgrep -f "$cli" >/dev/null || break; sleep 0.25; done
+    printf 'ofm: stopped\n' >&2
+  fi
+}
+
+case "${1:-}" in
+  start) start ;;
+  stop) stop ;;
+  restart) stop; start ;;
+  status) healthy | jq . ;;
+  url) base_url ;;
+  key) api_key ;;
+  models) curl -sf -H "Authorization: Bearer $(api_key)" "$(base_url)/models" | jq -r '.data[].id' ;;
+  admin)
+    link="$(grep -oE 'http://127\.0\.0\.1:[0-9]+/#login=[A-Za-z0-9_-]+' "$log" 2>/dev/null | tail -n 1 || true)"
+    [[ -n "$link" ]] || { printf 'ofm: no login link, run ofm restart\n' >&2; exit 1; }
+    printf '%s\n' "$link"
+    printf 'ofm: the link works once and only for 10 minutes after start. Run ofm restart for a new one.\n' >&2
+    ;;
+  log) tail -f "$log" ;;
+  install) install ;;
+  -h | --help | help) usage ;;
+  *) usage >&2; exit 2 ;;
+esac

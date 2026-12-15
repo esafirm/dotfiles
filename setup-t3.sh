@@ -16,6 +16,7 @@ if ! command -v jq >/dev/null 2>&1; then
 fi
 
 opencode_bin="$HOME/.local/bin/opencode-profile"
+opencode_free_bin="$HOME/.local/bin/opencode-free"
 claude_bin="$HOME/.local/bin/claude"
 codex_bin="$HOME/.local/bin/codex"
 agy_bin="$HOME/.local/bin/agy"
@@ -65,6 +66,7 @@ updated="$(
   jq \
     --slurpfile shared "$(dirname -- "${BASH_SOURCE[0]}")/.config/t3/settings.json" \
     --arg opencodeBin "$opencode_bin" \
+    --arg opencodeFreeBin "$opencode_free_bin" \
     --arg claudeBin "$claude_bin" \
     --arg codexBin "$codex_bin" \
     --arg agyBin "$agy_bin" \
@@ -88,6 +90,9 @@ updated="$(
       | .providerInstances = (.providerInstances // {})
       | .providerInstances.opencode =
           configure(.providerInstances.opencode; "opencode"; "OpenCode"; {"binaryPath": $opencodeBin})
+      # Our Free Model (bin/ofm) gets its own instance so BandLab threads never pick it by accident.
+      | .providerInstances.opencodeFree =
+          configure(.providerInstances.opencodeFree; "opencode"; "Free Models"; {"binaryPath": $opencodeFreeBin})
       | .providerInstances.codex =
           configure(.providerInstances.codex; "codex"; "Codex"; codexConfig)
       | if $agyBin == "" then . else
@@ -124,6 +129,7 @@ fi
 
 printf '  Configure T3 Code providers in %s\n' "$settings"
 printf '    opencode -> %s\n' "$opencode_bin"
+printf '    Free Models -> %s\n' "$opencode_free_bin"
 printf '    Codex -> %s\n' "${codex_bin:-codex from PATH}"
 printf '    Antigravity -> %s\n' "${agy_bin:-unchanged (no ~/.local/bin/agy)}"
 printf '    Claude Work -> %s\n' "$work_config"

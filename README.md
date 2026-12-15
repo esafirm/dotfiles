@@ -89,6 +89,13 @@ first. The step needs `jq` and is skipped when the settings file does not exist.
 
 - `opencode` uses `~/.local/bin/opencode-profile`, so servers that T3 spawns
   honor the global Claude profile.
+- `opencodeFree` ("Free Models") uses `~/.local/bin/opencode-free`. It starts
+  [Our Free Model](https://github.com/Ebony-Vinyl/dsh-our-free-model) with
+  `bin/ofm` (pinned tag, data in `~/.our-free-model`, loopback only) and adds
+  its models as the `ofm` provider. It is a separate instance so work projects
+  never pick it by accident. Personal projects only: it spoofs the OpenCode
+  client and sends prompts to third-party relays. `ofm admin` prints the login
+  link for the admin page, where account channels are added.
 - `codex` ("Codex") uses the existing CLI at `~/.local/bin/codex` with
   `setupMode: existing`, so it keeps your `~/.codex` login and config instead of
   installing a managed copy.

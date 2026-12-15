@@ -10,6 +10,8 @@ bin/*
 !bin/play-store-mcp
 !bin/opencode-claude
 !bin/opencode-profile
+!bin/opencode-free
+!bin/ofm
 
 ## Hold secret
 secrets
