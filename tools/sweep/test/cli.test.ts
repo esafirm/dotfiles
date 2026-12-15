@@ -68,3 +68,18 @@ test("bad options exit 1 with a hint", () => {
   assert.equal(sweep(home, "analyze").status, 1, "the tabs need a terminal")
   assert.match(sweep(home, "--help").stdout, /sweep analyze \[PATH\]/)
 })
+
+test("top ranks folders by size, adds hints and deletes nothing", () => {
+  const home = fakeHome()
+  const result = sweep(home, "top", "--min", "1M", "--depth", "5")
+  assert.equal(result.status, 0, result.stderr)
+  const out = result.stdout
+  // Documents holds 11M of build output, .gradle only 4M
+  assert.ok(out.indexOf("Documents/") < out.indexOf(".gradle/"), out)
+  assert.match(out, /build\/ +build output/)
+  assert.match(out, /7\.0\/ +one per Gradle version/)
+  assert.ok(existsSync(`${home}/Library/Caches/foo/blob`))
+  assert.equal(sweep(home, "top", "--min", "x").status, 1)
+  assert.equal(sweep(home, "top", `${home}/nope`).status, 1)
+  assert.match(sweep(home, "top", "--nope").stderr, /unknown option: --nope/)
+})

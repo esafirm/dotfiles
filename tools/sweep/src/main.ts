@@ -2,6 +2,7 @@
 import { type CleanOptions, defaultCleanOptions } from "./clean.ts"
 import { reportClean } from "./report.ts"
 import { killChildren, removeScratch } from "./sys.ts"
+import { defaultTopOptions, parseSize, reportTop } from "./top.ts"
 import { runUi, type Tab } from "./ui/app.ts"
 
 const HELP = `sweep - reclaim disk space on macOS
@@ -10,6 +11,12 @@ const HELP = `sweep - reclaim disk space on macOS
   sweep analyze [PATH]        explore disk usage under PATH (default ~), trash picks
   sweep uninstall             remove apps with their leftovers
   sweep optimize              run maintenance tasks (DNS, Launch Services, Spotlight...)
+  sweep top [PATH]            print what takes the space under PATH (default ~), biggest first
+
+Top options (sweep top ...):
+  --depth N                   levels shown below PATH (default 3)
+  --min SIZE                  hide rows under SIZE, like 500M or 2G (default 1G)
+  --limit N                   most rows per folder (default 10)
 
 Clean options (sweep [clean] ...):
   --dry-run                   report only, deletes nothing (default when piped)
@@ -47,8 +54,42 @@ function number(value: string | undefined, flag: string): number {
   return parseInt(value, 10)
 }
 
+async function top(args: string[]): Promise<number> {
+  const options = defaultTopOptions()
+  let pathGiven = false
+  while (args.length > 0) {
+    const arg = args.shift()!
+    const flag = arg.startsWith("--") && arg.includes("=") ? arg.slice(0, arg.indexOf("=")) : arg
+    const inline = arg.includes("=") ? arg.slice(arg.indexOf("=") + 1) : undefined
+    if (arg === "-h" || arg === "--help") {
+      console.log(HELP)
+      return 0
+    } else if (flag === "--depth") {
+      options.depth = Math.max(1, number(inline ?? args.shift(), "--depth"))
+    } else if (flag === "--limit") {
+      options.limit = Math.max(1, number(inline ?? args.shift(), "--limit"))
+    } else if (flag === "--min") {
+      const value = inline ?? args.shift()
+      const size = parseSize(value ?? "")
+      if (size < 0) fail("--min needs a size like 500M or 2G")
+      options.minKb = size
+    } else if (!arg.startsWith("-") && !pathGiven) {
+      options.path = arg
+      pathGiven = true
+    } else {
+      fail(`unknown option: ${arg} (try --help)`)
+    }
+  }
+  await reportTop(options)
+  return process.exitCode ?? 0
+}
+
 async function main(): Promise<number> {
   const args = process.argv.slice(2)
+  if (args[0] === "top") {
+    args.shift()
+    return top(args)
+  }
   let tab: Tab = "clean"
   if (args[0] === "clean" || args[0] === "analyze" || args[0] === "uninstall" || args[0] === "optimize") {
     tab = args.shift() as Tab
