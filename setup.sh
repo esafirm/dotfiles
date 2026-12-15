@@ -42,7 +42,7 @@ while [[ $# -gt 0 ]]; do
   shift
 done
 
-steps=(links t3 theme brew plugins tools)
+steps=("${SETUP_STEPS[@]}")
 [[ -z "$only" ]] || steps=("$only")
 step_script() {
   case "$1" in
@@ -111,5 +111,7 @@ phase=apply
 for step in "${steps[@]}"; do
   printf '\n==> Applying %s\n' "$step"
   bash "$(step_script "$step")"
+  setup_record_step "$step" || printf '  Warning: could not record this step in %s\n' "$SETUP_STATE_FILE" >&2
 done
 printf '\nSetup complete. Backups, if any: %s\n' "$SETUP_BACKUP_DIR"
+printf 'Applied steps are recorded in %s. Check them with dotfiles-status.\n' "$SETUP_STATE_FILE"

@@ -1,5 +1,6 @@
 """Safety regressions. Fixtures are retained in the session temp dir for inspection."""
 
+import glob
 import json
 import os
 from pathlib import Path
@@ -14,7 +15,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = (
     "setup.sh", "setup-common.sh", "setup-symlink.sh", "setup-t3.sh", "setup-brew.sh", "setup-tools.sh",
-    "themes/setup.sh", ".config/herdr/setup.sh",
+    "themes/setup.sh", ".config/herdr/setup.sh", "bin/dotfiles-status",
     ".config/t3/settings.json", ".config/t3/client-settings.json",
     ".config/t3/themes/dotfiles.json",
 )
@@ -45,6 +46,8 @@ class SetupSafetyTest(unittest.TestCase):
             "CLAUDE_CONFIG_DIR": "",
             "ZSH": str(self.home / ".oh-my-zsh"), "ZSH_CUSTOM": "",
             "SETUP_DRY_RUN": "0", "SETUP_BACKUP_DIR": "",
+            # Outside HOME, so tests that expect an untouched HOME still hold.
+            "XDG_STATE_HOME": str(self.work / "state"),
             "PATH": f"{self.bin}:/usr/bin:/bin:/usr/sbin:/sbin",
             "CALL_LOG": str(self.work / "calls"),
             "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1",
@@ -124,7 +127,9 @@ PY
         return path.read_text() if path.exists() else ""
 
     def backup_for(self, path):
-        matches = list((self.home / ".dotfiles-backups").glob("*/" + str(path).lstrip("/")))
+        # glob.glob, not Path.glob: Python 3.9's Path.glob skips dangling symlinks.
+        pattern = glob.escape(str(self.home / ".dotfiles-backups")) + "/*/" + glob.escape(str(path).lstrip("/"))
+        matches = [Path(match) for match in glob.glob(pattern)]
         self.assertEqual(len(matches), 1, matches)
         return matches[0]
 
@@ -243,20 +248,24 @@ PY
         self.assertEqual(root.stat().st_mode & 0o777, 0o700)
         self.assertEqual(self.backup_for(config).read_text(), "personal\n")
 
-    def test_claude_config_override_is_backed_up_without_parent_path_traversal(self):
-        default = self.home / ".claude.json"
-        default.write_text('{"keep":"default config"}')
-        (self.work / "custom").mkdir()
-        override = self.work / "override"
-        override.mkdir()
-        config = override / ".claude.json"
-        config.write_text('{"keep":"override config"}')
-        self.env["CLAUDE_CONFIG_DIR"] = "custom/../override"
+    def test_mcp_goes_to_both_claude_profiles_and_ignores_claude_config_dir(self):
+        # T3 runs Claude Work from ~/.claude-work and Claude Personal from the default.
+        # Setup may itself run inside either, so CLAUDE_CONFIG_DIR must not pick the target.
+        personal = self.home / ".claude.json"
+        personal.write_text('{"keep":"personal config"}')
+        work = self.home / ".claude-work/.claude.json"
+        work.parent.mkdir()
+        work.write_text('{"keep":"work config"}')
+        other = self.work / "other"
+        other.mkdir()
+        self.env["CLAUDE_CONFIG_DIR"] = str(other)
         self.run_setup("--only", "links", "--yes")
-        self.assertEqual(self.backup_for(config).read_text(), '{"keep":"override config"}')
-        self.assertEqual(default.read_text(), '{"keep":"default config"}')
-        self.assertEqual(json.loads(config.read_text())["keep"], "override config")
-        self.assertEqual(len(json.loads(config.read_text())["mcpServers"]), 5)
+        for config, keep in ((personal, "personal config"), (work, "work config")):
+            self.assertEqual(json.loads(self.backup_for(config).read_text())["keep"], keep)
+            self.assertEqual(json.loads(config.read_text())["keep"], keep)
+            self.assertEqual(len(json.loads(config.read_text())["mcpServers"]), 5)
+        self.assertEqual(list(other.iterdir()), [])
+        self.assertEqual(self.calls().count("claude mcp add-json"), 10)
 
     def test_theme_is_optional_and_rerunnable_without_editing_zshrc(self):
         output = self.run_setup("--only", "theme", "--yes")
@@ -445,6 +454,30 @@ esac
         self.assertNotIn("No MCP server named", output)
         self.assertEqual(self.calls().count("claude mcp add-json"), 5)
 
+    @unittest.skipUnless(shutil.which("jq"), "jq is needed to merge agy settings")
+    def test_t3_agy_acp_settings_get_shared_permissions_and_keep_login(self):
+        settings = self.home / ".t3/userdata/providers/antigravity/abc/antigravity-acp/settings.json"
+        settings.parent.mkdir(parents=True)
+        settings.write_text('{"auth":{"type":"oauth-personal"}}')
+        settings.chmod(0o600)
+        repo = {"model": "repo model", "enableTelemetry": False, "permissions": {"allow": ["command(ls)"], "deny": []}}
+        repo_settings = self.repo / ".gemini/antigravity-cli/settings.json"
+        repo_settings.parent.mkdir(parents=True)
+        repo_settings.write_text(json.dumps(repo))
+        self.run_setup("--only", "links", "--yes")
+        merged = json.loads(settings.read_text())
+        self.assertFalse(settings.is_symlink())
+        self.assertEqual(merged["auth"], {"type": "oauth-personal"})
+        self.assertEqual(merged["permissions"], repo["permissions"])
+        self.assertIs(merged["enableTelemetry"], False)
+        self.assertNotIn("model", merged)
+        self.assertEqual(settings.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(json.loads(self.backup_for(settings).read_text()), {"auth": {"type": "oauth-personal"}})
+        content = settings.read_bytes()
+        output = self.run_setup("--only", "links", "--yes")
+        self.assertEqual(settings.read_bytes(), content)
+        self.assertIn("Already in place: agy permissions in " + str(settings), output)
+
     @unittest.skipUnless(shutil.which("jq"), "jq is optional for MCP comparison")
     def test_unchanged_mcp_entries_do_not_rewrite_or_create_backups(self):
         self.run_setup("--only", "links", "--yes")
@@ -526,6 +559,25 @@ esac
         self.assertIn("Cancelled. Nothing changed.", result.stdout)
         self.assertEqual(list(self.home.iterdir()), [])
         self.assertEqual(self.calls(), "")
+
+    def test_applied_steps_are_recorded_and_drift_is_reported(self):
+        status = [str(self.repo / "bin/dotfiles-status"), "--hint"]
+
+        def hint():
+            return subprocess.run(status, env=self.env, capture_output=True, text=True, check=True).stdout
+
+        self.run_setup("--only", "brew", "--dry-run")
+        self.assertFalse((self.work / "state").exists())
+        self.assertIn("setup needed for links, t3, theme, brew, plugins, tools.", hint())
+
+        self.run_setup("--only", "brew", "--yes")
+        stamp = (self.work / "state/dotfiles/applied").read_text().split()
+        self.assertEqual(stamp[0], "brew")
+        self.assertEqual(hint().count("brew"), 0)
+
+        with (self.repo / "setup-brew.sh").open("a") as script:
+            script.write("\n# changed\n")
+        self.assertIn("setup needed for links, t3, theme, brew, plugins, tools.", hint())
 
     def test_bash_syntax(self):
         for script in (s for s in SCRIPTS if s.endswith(".sh")):

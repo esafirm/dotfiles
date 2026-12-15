@@ -60,8 +60,31 @@ Piped/non-interactive runs require `--yes` or `--dry-run`. Prefer this entry poi
 the lower-level setup scripts, which apply immediately without arguments and reject
 options rather than silently ignoring them.
 
+### Checking a machine
+
+Each applied step is recorded in `~/.local/state/dotfiles/applied` with the commit,
+the date, and a checksum of the step's inputs. Linked files show their current content
+already, so only the inputs a step copies or registers count (setup scripts, the T3
+config, the sweep sources). Run `dotfiles-status` to see the commit, how far it is from
+upstream (it fetches first, `--no-fetch` skips that), and which steps need a rerun.
+New interactive shells print one line when a step needs a rerun, from local state only.
+
 Safety checks (isolated homes and fake installers, no actual installs):
 `python3 -B tests/test_setup.py`.
+
+### Self-test (macOS and Linux, Steam Deck included)
+
+`tests/selftest` checks that the repo works on the machine it runs on. It copies the
+repo to a throwaway folder (git-ignored files such as `secrets` are never copied) and
+runs the unit tests, the hook checks, a scan for macOS-only shell idioms
+(`sed -i ''`, a bare `stat -f`, `date -v`), and a real `setup.sh --only links` into a
+throwaway home, once with `jq` and once without. A second setup run must change
+nothing, no link may dangle, and agy's settings must keep their own keys and mode.
+
+`tests/selftest --steamdeck` runs the same in an x86_64 Arch Linux container as user
+`deck`, since SteamOS is Arch based. It needs Docker (OrbStack works) and builds the
+`dotfiles-selftest-steamdeck` image on first use. On Apple silicon it runs under
+emulation and takes a few minutes. On the Deck itself, run `tests/selftest` directly.
 
 ## VScode 
 
@@ -96,8 +119,8 @@ first. The step needs `jq` and is skipped when the settings file does not exist.
   never pick it by accident. Personal projects only: it spoofs the OpenCode
   client and sends prompts to third-party relays. `ofm admin` prints the login
   link for the admin page, where account channels are added.
-- `codex` ("Codex") uses the existing CLI at `~/.local/bin/codex` with
-  `setupMode: existing`, so it keeps your `~/.codex` login and config instead of
+- `codex` ("Codex") uses the existing CLI, `~/.local/bin/codex` when present
+  and `codex` from PATH otherwise, with `setupMode: existing`, so it keeps your `~/.codex` login and config instead of
   installing a managed copy.
 - `antigravity` ("Antigravity") uses the agy CLI at `~/.local/bin/agy`, which
   serves ACP itself (`agy acp`). T3 only auto-detects its managed
@@ -151,9 +174,13 @@ and [shared theme files](https://github.com/pingdotgg/t3code/blob/main/docs/user
 
 ## MCP Sync
 
-`opencode.jsonc` is the source of truth for MCP servers and their permissions. Claude Code servers are registered by the `claude_mcp` block in `setup-symlink.sh`, and MCP permissions live in `.config/claude/settings.json`.
+`opencode.jsonc` is the source of truth for MCP servers, their permissions, and shell permissions. Every other agent follows it:
 
-`.githooks/pre-push` runs `.githooks/verify-mcp-sync` to block pushes when the two drift. `setup-symlink.sh` enables it with `git config core.hooksPath .githooks`.
+- Claude Code, both profiles (`~/.claude` and `~/.claude-work`, which T3 runs as "Claude Personal" and "Claude Work"), and Codex: servers are registered by the `shared_mcp` lines in `setup-symlink.sh`. Codex gets denied tools as `disabled_tools`.
+- Claude permissions live in `.config/claude/settings.json`. Bash rules mirror the opencode `shell` rules. `.config/claude/work-settings.json` carries the same permissions and `MCP_TIMEOUT` for the work profile.
+- agy (`.gemini/config/mcp_config.json`) lists the same servers, plus agy-only ones. agy's `mcp(...)` permissions are in `.gemini/antigravity-cli/settings.json`. agy rewrites that file on save, so setup writes only the `permissions` and `enableTelemetry` keys into the live copy instead of linking it. The Gemini CLI is not used, so `~/.gemini` holds only agy's files.
+
+`.githooks/pre-push` runs `.githooks/verify-mcp-sync` to block pushes when any of these drift. `setup-symlink.sh` enables it with `git config core.hooksPath .githooks`.
 
 ## Secret checks
 

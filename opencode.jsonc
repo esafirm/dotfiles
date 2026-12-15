@@ -5,7 +5,6 @@
     { "action": "provider.use", "resource": "opencode", "effect": "allow" },
     { "action": "provider.use", "resource": "opencode-go", "effect": "allow" },
     { "action": "provider.use", "resource": "openai", "effect": "allow" },
-    { "action": "provider.use", "resource": "claude-agent", "effect": "allow" },
     // bin/opencode-free sets this to "*" so its instance offers only the free ofm models.
     // Unset, it matches no provider. Policies only work here: a narrower config can't override this file.
     { "action": "provider.use", "resource": "{env:OPENCODE_DENY_PROVIDERS}", "effect": "deny" },
@@ -42,7 +41,7 @@
         "type": "remote",
         "url": "https://mcp.slack.com/mcp",
         "oauth": {
-          "client_id": "{file:secrets/slack-mcp-client-id}",
+          "client_id": "{env:SLACK_MCP_CLIENT_ID}",
           "callback_port": 19876,
           "redirect_uri": "http://127.0.0.1:19876/mcp/oauth/callback"
         }
@@ -59,6 +58,8 @@
   },
   "permissions": [
     { "action": "play-store_*", "resource": "*", "effect": "allow" },
+    { "action": "play-store_deploy_app", "resource": "*", "effect": "ask" },
+    { "action": "play-store_promote_release", "resource": "*", "effect": "ask" },
     { "action": "android-studio_*", "resource": "*", "effect": "allow" },
     { "action": "android-studio_apply_patch", "resource": "*", "effect": "deny" },
     { "action": "android-studio_create_new_file", "resource": "*", "effect": "deny" },

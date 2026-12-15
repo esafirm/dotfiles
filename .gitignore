@@ -12,6 +12,7 @@ bin/*
 !bin/opencode-profile
 !bin/opencode-free
 !bin/ofm
+!bin/dotfiles-status
 
 ## Hold secret
 secrets
