@@ -102,6 +102,14 @@ val jobs = mapOf(
             ParamDef("sha1", "ref in bandlab/bandlab-android, e.g. origin/pr/<N>/head; runs only the broken-engine test, no notifications", default = "origin/master", required = false),
         )
     ),
+    "unit_test_coverage" to JobDef(
+        url = "$jenkinsBaseUrl/job/unit_test_coverage",
+        params = listOf(
+            ParamDef("ref", "branch, tag, full commit SHA, or pr/<N>/head, measured as is (no master merge)", default = "master", required = false),
+            ParamDef("user", "GitHub account whose bandlab-android fork holds the ref", default = "bandlab", required = false),
+            ParamDef("extraGradleFlags", "Gradle flags, e.g. --rerun-tasks to rerun every unit test", required = false),
+        )
+    ),
 )
 
 data class ParamDef(val name: String, val desc: String, val default: String? = null, val required: Boolean = true)
@@ -120,6 +128,9 @@ fun printUsage() {
           run [<jobName>]                      Interactive mode — pick or enter params
           jobs                                 List configured jobs and their parameters
           warnings <build-or-origin-url>       Show static analysis warnings
+          coverage <build-or-job> [modules|files] [--filter text] [--limit N]
+                                               Show a build's Coverage report: totals, then modules or files
+                                               sorted by missed lines (job ref = last completed build)
           get-job-config <name-or-url>         Print a job's config.xml
           update-job-config <name-or-url> <config-file>
                                                Update a job's config.xml (full replace)
@@ -481,6 +492,103 @@ fun showWarnings(url: String) {
     }
 
     if (issues.isEmpty()) println("  ✓ No warnings found")
+}
+
+// ── coverage ──────────────────────────────────────────────────────────────
+data class CoverageRow(val module: String, val path: String, val covered: Int, val missed: Int)
+
+fun coveragePercent(covered: Int, missed: Int): String =
+    if (covered + missed == 0) "    -" else "%5.1f%%".format(covered * 100.0 / (covered + missed))
+
+fun showCoverage(ref: String, view: String, filter: String?, limit: Int) {
+    val url = if (ref.startsWith("http://") || ref.startsWith("https://")) secureJenkinsUrl(ref.trimEnd('/'))
+        else resolveJobUrl(ref)
+    val uri = URI(url)
+    val match = Regex("""^(.*?)(?:/view/[^/]+)*((?:/job/[^/]+)+)(?:/(\d+|last\w*Build))?(?:/([^/]+))?(?:/.*)?$""")
+        .find(uri.rawPath) ?: error("Not a job or build URL: $ref")
+    val (contextPath, jobPath, buildRef, actionSegment) = match.destructured
+    // recordCoverage(id: ...) names the action's URL; the BandLab job uses the default `coverage`.
+    val actionId = actionSegment.takeIf { it.startsWith("coverage") } ?: "coverage"
+    val root = "${uri.scheme}://${uri.rawAuthority}$contextPath"
+    val build = fetchJson("$root$jobPath/${buildRef.ifEmpty { "lastCompletedBuild" }}/api/json?tree=number,result,building,displayName")
+        .jsonObject
+    val number = build.int("number") ?: error("No build found for $ref")
+    val buildUrl = "$root$jobPath/$number"
+    val jobName = jobPath.split("/job/").filter { it.isNotEmpty() }
+        .joinToString("/") { java.net.URLDecoder.decode(it, "UTF-8") }
+
+    val summary = try {
+        fetchJson("$buildUrl/$actionId/api/json").jsonObject
+    } catch (_: java.io.FileNotFoundException) {
+        println("No Coverage report on $buildUrl (result: ${buildResult(build)}).")
+        return
+    }
+
+    println("─── Coverage ──────────────────────────────")
+    println("  Build: ${build.str("displayName")} (${buildResult(build)})")
+    println("  Report: $buildUrl/$actionId/")
+    println("  Reference build: ${summary.str("referenceBuild") ?: "-"}")
+    for ((label, key) in listOf("Project" to "projectStatistics", "Project delta" to "projectDelta",
+        "Modified lines" to "modifiedLinesStatistics", "Modified files" to "modifiedFilesStatistics")) {
+        val stats = summary[key] as? JsonObject
+        if (stats.isNullOrEmpty()) continue
+        println("  $label: " + stats.entries.joinToString("  ") { (k, v) -> "$k ${v.jsonPrimitive.content}" })
+    }
+    val gate = summary["qualityGates"] as? JsonObject
+    if (gate != null && gate.str("overallResult") != "INACTIVE") println("  Quality gate: ${gate.str("overallResult")}")
+    println()
+
+    // The plugin's REST API stops at project totals. The module and file tree lives on the build
+    // action, so a read-only script walks it. Line coverage only, which is what the report leads with.
+    val quotedJob = jobName.replace("\\", "\\\\").replace("'", "\\'")
+    val groovy = """
+        import edu.hm.hafner.coverage.Metric
+        def build = jenkins.model.Jenkins.get().getItemByFullName('$quotedJob')?.getBuildByNumber($number)
+        def action = build?.getActions(io.jenkins.plugins.coverage.metrics.steps.CoverageBuildAction)?.find { it.urlName == '$actionId' }
+        if (action == null) { println 'ERROR no coverage action'; return }
+        def lines = { n -> def v = n.getValue(Metric.LINE); v.isPresent() ? "${'$'}{v.get().covered}\t${'$'}{v.get().missed}" : "0\t0" }
+        action.result.children.each { m ->
+            def files = m.allFileNodes
+            if (files.isEmpty()) println "${'$'}{m.name}\t\t${'$'}{lines(m)}"
+            files.each { f -> println "${'$'}{m.name}\t${'$'}{f.relativePath}\t${'$'}{lines(f)}" }
+        }
+        null // the script console appends `Result: <value>` for a non-null last expression
+    """.trimIndent()
+    val raw = executeGroovy(groovy, root)
+    val rows = raw.lines().filter { it.isNotBlank() }.map { line ->
+        val cols = line.split('\t')
+        require(cols.size == 4 && cols[2].toIntOrNull() != null) {
+            "Unexpected script output: ${raw.take(1500)}"
+        }
+        CoverageRow(cols[0].removePrefix("Kover Gradle Plugin XML report for "), cols[1], cols[2].toInt(), cols[3].toInt())
+    }
+
+    val needle = filter?.lowercase()
+    fun printRows(header: String, items: List<Triple<String, Int, Int>>) {
+        val shown = if (limit > 0) items.take(limit) else items
+        println("─── $header ─────────────────────")
+        println("   missed  line%   lines  name")
+        for ((name, covered, missed) in shown) {
+            println("  %7d  %s  %6d  %s".format(missed, coveragePercent(covered, missed), covered + missed, name))
+        }
+        if (shown.size < items.size) println("  … ${items.size - shown.size} more (--limit 0 for all)")
+        if (items.isEmpty()) println("  (no rows${if (filter != null) " match '$filter'" else ""})")
+    }
+
+    if (view == "files") {
+        val files = rows.filter { it.path.isNotEmpty() }
+            .filter { needle == null || it.module.lowercase().contains(needle) || it.path.lowercase().contains(needle) }
+            .sortedByDescending { it.missed }
+        printRows("Files by missed lines (${files.size})", files.map { Triple("${it.path}  [${it.module}]", it.covered, it.missed) })
+    } else {
+        val modules = rows.groupBy { it.module }
+            .map { (name, list) -> Triple(name, list.sumOf { it.covered }, list.sumOf { it.missed }) }
+            .filter { needle == null || it.first.lowercase().contains(needle) }
+            .sortedByDescending { it.third }
+        val zero = modules.count { it.second == 0 && it.third > 0 }
+        val empty = modules.count { it.second + it.third == 0 }
+        printRows("Modules by missed lines (${modules.size}, $zero at 0%, $empty without lines)", modules)
+    }
 }
 
 // ── get-job-config ─────────────────────────────────────────────────────────
@@ -1300,6 +1408,15 @@ fun showSkill() {
                                    - --refresh: re-fetch (use for in-progress builds)
           warnings <build-url>     Static analysis results for a build
           test-report <url>        Build cause, summary, failed tests
+          coverage <build-url|job> [modules|files] [--filter text] [--limit N]
+                                   Coverage plugin report (recordCoverage). Totals come from the
+                                   REST API. The module/file breakdown is not in the REST API, so it
+                                   is read through the script console (admin only, read-only script).
+                                   A job ref means its last completed build; /coverage/ URLs work.
+                                   - modules (default): modules by missed lines, top 20
+                                   - files: files by missed lines; --filter matches module or path
+                                   - --limit 0 prints every row
+                                   e.g. coverage unit_test_coverage files --filter :audio:controller
 
         Config management:
           get-job-config <ref>          Print a job's config.xml (stdout, headers to stderr)
@@ -1382,6 +1499,16 @@ fun main(args: Array<String>) {
         "warnings" -> {
             val url = args.getOrNull(1) ?: error("Usage: jenkins-cli.main.kts warnings <build-url-or-origin-url>")
             showWarnings(url)
+        }
+        "coverage" -> {
+            val usage = "Usage: jenkins-cli.main.kts coverage <build-url|job> [modules|files] [--filter text] [--limit N]"
+            val ref = args.getOrNull(1) ?: error(usage)
+            val rest = args.drop(2)
+            val filter = rest.indexOf("--filter").takeIf { it >= 0 }?.let { rest.getOrNull(it + 1) ?: error(usage) }
+            val limit = rest.indexOf("--limit").takeIf { it >= 0 }
+                ?.let { rest.getOrNull(it + 1)?.toIntOrNull() ?: error(usage) } ?: 20
+            val view = rest.firstOrNull { it == "modules" || it == "files" } ?: "modules"
+            showCoverage(ref, view, filter, limit)
         }
         "run-job", "build" -> {
             val name = args.getOrNull(1) ?: error("Usage: jenkins-cli.main.kts run-job <jobName> [key=value...]")
