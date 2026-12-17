@@ -116,8 +116,9 @@ fun printUsage() {
         Commands:
           init [jenkinsUrl]                    Save the server URL to ~/.config/jenkins-cli/config
           test-report <buildOrTestReportUrl>   Show build cause, summary, and failed tests
-          run-job <jobName> [key=value...]     Trigger a build non-interactively
-          run [<jobName>]                      Interactive mode — pick or enter params
+          run-job <jobName> [key=value...] [--follow|--log]
+                                               Trigger a build non-interactively
+          run [<jobName>] [--follow|--log]     Interactive mode — pick or enter params
           jobs                                 List configured jobs and their parameters
           warnings <build-or-origin-url>       Show static analysis warnings
           coverage <build-or-job> [modules|files] [--filter text] [--limit N]
@@ -137,9 +138,17 @@ fun printUsage() {
           build-info <job>/<buildNumber>       Show a build's result and parameters
                      or <build-url>
           builds <name-or-url> [limit]          List recent builds (default 10) with results
-          trigger <job-url> [key=value...]     Trigger a build by URL (for jobs not in `jobs` map)
-          rebuild <name-or-url>                Rebuild last failed build with its same parameters
+          trigger <job-url> [key=value...] [--follow|--log]
+                                               Trigger a build by URL (for jobs not in `jobs` map)
+          rebuild <name-or-url> [--follow|--log]
+                                               Rebuild last failed build with its same parameters
           queue <queue-url-or-id> [timeout]    Wait until a queued item starts; prints build URL (default 300s)
+          wait <build-url|queue-url|queue-id> [--log] [--timeout <sec>]
+                                               Follow a build to its end: stages as they start (or the
+                                               whole log with --log), the result, and the failures report
+                                               if it did not succeed. Exit 0 on SUCCESS, 1 for any other
+                                               result, 2 on timeout (default 3600s, 0 = none). --follow
+                                               on run-job, run, trigger and rebuild does this afterwards.
           abort <build-url>                    Stop a running build (no-op if it already finished)
           console <build-url> [head|tail|range:start:len] [bytes] [--refresh]
                                                Read a build's console log (tail by default, 12k bytes)
@@ -170,6 +179,7 @@ fun printUsage() {
           $cliName init https://jenkins.example.com
           $cliName test-report https://jenkins.example.com/job/my-job/123
           $cliName trigger https://jenkins.example.com/job/my-job branch=main 'targets=["class com.example.FooTest"]'
+          $cliName wait https://jenkins.example.com/job/my-job/124
           $cliName warnings https://jenkins.example.com/job/my-job/123/
           $cliName warnings https://jenkins.example.com/job/my-job/123/analysis/origin.-1125574399/
         """.trimIndent()
@@ -259,8 +269,9 @@ fun buildQuery(params: List<Pair<String, String>>): String {
 }
 
 // ── run-job (non-interactive) ─────────────────────────────────────────────
-fun runJob(jobName: String, args: List<String>) {
+fun runJob(jobName: String, rawArgs: List<String>) {
     val def = jobs[jobName] ?: error("Unknown job '$jobName'. ${availableJobsHint()}")
+    val (args, follow) = takeFollowFlags(rawArgs)
     val cliParams = args.associate { p ->
         val eq = p.indexOf('=')
         if (eq <= 0) error("Invalid param format '$p' — use key=value")
@@ -270,11 +281,11 @@ fun runJob(jobName: String, args: List<String>) {
         val value = cliParams[p.name] ?: p.default ?: if (p.required) error("Missing required parameter: ${p.name}=<value>") else null
         value?.let { p.name to it }
     }.filterNotNull()
-    runJobInternal(jobName, def, resolved)
+    runJobInternal(jobName, def, resolved, follow)
 }
 
 // ── run (interactive) ─────────────────────────────────────────────────────
-fun interactiveRun(jobName: String?) {
+fun interactiveRun(jobName: String?, follow: FollowOptions?) {
     val selectedName = if (jobName != null && jobName in jobs) {
         jobName
     } else {
@@ -300,33 +311,42 @@ fun interactiveRun(jobName: String?) {
             println("  This parameter is required")
         }
     }
-    runJobInternal(selectedName, def, resolved)
+    runJobInternal(selectedName, def, resolved, follow)
 }
 
-fun runJobInternal(jobName: String, def: JobDef, resolved: List<Pair<String, String>>) {
+// POSTs buildWithParameters, prints the status and the queue URL, and returns the queue URL.
+fun requestBuild(jobUrl: String, query: String): String? {
+    val conn = fetchUrl("$jobUrl/buildWithParameters?$query", method = "POST", followRedirects = false)
+    val status = conn.responseCode
+    if (status !in 200..302) {
+        System.err.println("Error: HTTP $status — ${conn.responseMessage}")
+        kotlin.system.exitProcess(1)
+    }
+    val queueUrl = conn.getHeaderField("Location")?.let { loc ->
+        secureJenkinsUrl(if (loc.startsWith("http")) loc else jobUrl.substringBefore("/job/") + loc)
+    }
+    println("  Status: $status")
+    if (queueUrl != null) println("  Queue: $queueUrl")
+    return queueUrl
+}
+
+// With --follow, a write command hands its queue item to `wait`, which exits with the build's result.
+fun followQueued(queueUrl: String?, follow: FollowOptions?) {
+    if (follow == null) return
+    println()
+    waitFor(queueUrl ?: error("Jenkins returned no queue URL, so there is no build to follow."), follow, announce = false)
+}
+
+fun runJobInternal(jobName: String, def: JobDef, resolved: List<Pair<String, String>>, follow: FollowOptions?) {
     val jobUrl = secureJenkinsUrl(def.url.trimEnd('/'))
-    val buildUrl = "${jobUrl}/buildWithParameters"
-    val query = buildQuery(resolved)
 
     println("─── Triggering build ───────────────────────")
     println("  Job: $jobName ($jobUrl)")
     println("  Parameters: ${resolved.joinToString(" ") { "${it.first}=${it.second}" }}")
     println("  Sending request...")
 
-    val conn = fetchUrl("$buildUrl?$query", method = "POST", followRedirects = false)
-    val status = conn.responseCode
-    if (status !in 200..302) {
-        System.err.println("Error: HTTP $status — ${conn.responseMessage}")
-        kotlin.system.exitProcess(1)
-    }
-
-    val location = conn.getHeaderField("Location")
-    val queueUrl = location?.let { loc ->
-        val jenkinsRoot = jobUrl.substringBefore("/job/")
-        secureJenkinsUrl(if (loc.startsWith("http")) loc else "$jenkinsRoot$loc")
-    }
-    println("  Status: $status")
-    if (queueUrl != null) println("  Queue: $queueUrl")
+    val queueUrl = requestBuild(jobUrl, buildQuery(resolved))
+    followQueued(queueUrl, follow)
     println()
 
     if (queueUrl != null) {
@@ -910,10 +930,10 @@ fun showBuilds(ref: String, limit: Int) {
 }
 
 // ── trigger (URL-based) ───────────────────────────────────────────────────
-fun triggerBuild(ref: String, args: List<String>) {
+fun triggerBuild(ref: String, rawArgs: List<String>) {
     val jobUrl = if (ref.startsWith("http")) secureJenkinsUrl(ref.trimEnd('/'))
         else error("Usage: $cliName trigger <job-url> [key=value...]")
-    val buildUrl = "$jobUrl/buildWithParameters"
+    val (args, follow) = takeFollowFlags(rawArgs)
     val cliParams = args.associate { p ->
         val eq = p.indexOf('=')
         if (eq <= 0) error("Invalid param format '$p' — use key=value")
@@ -925,20 +945,11 @@ fun triggerBuild(ref: String, args: List<String>) {
     println("  Job: $jobUrl")
     println("  Parameters: ${cliParams.entries.joinToString(" ") { "${it.key}=${it.value}" }}")
     println("  Sending request...")
-
-    val conn = fetchUrl("$buildUrl?$query", method = "POST", followRedirects = false)
-    val status = conn.responseCode
-    if (status !in 200..302) {
-        System.err.println("Error: HTTP $status — ${conn.responseMessage}")
-        kotlin.system.exitProcess(1)
-    }
-    val location = conn.getHeaderField("Location")
-    println("  Status: $status")
-    if (location != null) println("  Queue: ${secureJenkinsUrl(location)}")
+    followQueued(requestBuild(jobUrl, query), follow)
 }
 
 // ── rebuild (URL-based) ───────────────────────────────────────────────────
-fun rebuildLastFailed(ref: String) {
+fun rebuildLastFailed(ref: String, follow: FollowOptions?) {
     val jobUrl = resolveJobUrl(ref)
     val failedApiUrl = "$jobUrl/lastFailedBuild/api/json?tree=number,actions[parameters[name,value]]"
     val failed = try {
@@ -961,16 +972,7 @@ fun rebuildLastFailed(ref: String) {
     println("  Rebuilding failed build #$num with same parameters:")
     if (params.isEmpty()) println("    (none)") else params.forEach { println("    ${it.first} = ${it.second}") }
     println("  Sending request...")
-
-    val conn = fetchUrl("$jobUrl/buildWithParameters?$query", method = "POST", followRedirects = false)
-    val status = conn.responseCode
-    if (status !in 200..302) {
-        System.err.println("Error: HTTP $status — ${conn.responseMessage}")
-        kotlin.system.exitProcess(1)
-    }
-    val location = conn.getHeaderField("Location")
-    println("  Status: $status")
-    if (location != null) println("  Queue: ${secureJenkinsUrl(location)}")
+    followQueued(requestBuild(jobUrl, query), follow)
 }
 
 // ── abort ───────────────────────────────────────────────────────────────────
@@ -997,38 +999,234 @@ fun abortBuild(ref: String) {
 }
 
 // ── queue ───────────────────────────────────────────────────────────────────
-fun waitForQueuedBuild(queueRef: String, timeoutSec: Int) {
-    val queueUrl = secureJenkinsUrl(
-        if (queueRef.startsWith("http")) queueRef.trimEnd('/')
-        else "$jenkinsBaseUrl/queue/item/$queueRef"
-    )
+fun queueItemUrl(queueRef: String): String = secureJenkinsUrl(
+    if (queueRef.startsWith("http")) queueRef.trimEnd('/')
+    else "$jenkinsBaseUrl/queue/item/$queueRef"
+)
+
+// Polls a queue item until its build starts and returns the build URL, or null at the deadline.
+// Prints why the item is still waiting whenever that changes.
+fun awaitQueuedBuild(queueUrl: String, deadline: Long): String? {
     val apiUrl = "$queueUrl/api/json?tree=executable[number,url],why,cancelled"
-    println("─── Waiting for queued build ──────────────")
-    println("  Queue: $queueUrl")
-    val deadline = System.currentTimeMillis() + timeoutSec * 1000L
     var reason: String? = null
     while (true) {
         val item = try {
             fetchJson(apiUrl).jsonObject
         } catch (e: java.io.FileNotFoundException) {
-            error("Queue item is gone — cancelled or already started. Check `jenkins builds <job>`.")
+            // Jenkins keeps a queue item for about 5 minutes after its build starts.
+            error("Queue item is gone: cancelled, or its build started a while ago. Check `$cliName builds <job>`.")
         }
         val exe = item["executable"]?.jsonObject
         val num = exe?.int("number")
         val url = exe?.str("url")
         if (num != null && url != null) {
             println("  Build #$num started: ${secureJenkinsUrl(url)}")
-            return
+            return secureJenkinsUrl(url.trimEnd('/'))
         }
         if (item.str("cancelled") == "true") error("Queued build was cancelled.")
-        if (System.currentTimeMillis() >= deadline) error("Timed out after ${timeoutSec}s. Still queued: ${item.str("why") ?: "?"}")
         val why = item.str("why")
+        if (System.currentTimeMillis() >= deadline) {
+            println("  Still queued: ${why ?: "?"}")
+            return null
+        }
         if (why != null && why != reason) {
             reason = why
             println("  Queued: $why")
         }
         Thread.sleep(4000)
     }
+}
+
+fun waitForQueuedBuild(queueRef: String, timeoutSec: Int) {
+    val queueUrl = queueItemUrl(queueRef)
+    println("─── Waiting for queued build ──────────────")
+    println("  Queue: $queueUrl")
+    awaitQueuedBuild(queueUrl, System.currentTimeMillis() + timeoutSec * 1000L)
+        ?: error("Timed out after ${timeoutSec}s.")
+}
+
+// ── wait / --follow ───────────────────────────────────────────────────────
+data class FollowOptions(val timeoutSec: Int, val streamLog: Boolean)
+
+// Takes --follow, --log and --timeout <sec> out of a command's arguments. Returns the other arguments,
+// and how to follow the build when --follow or --log was given.
+fun takeFollowFlags(args: List<String>): Pair<List<String>, FollowOptions?> {
+    val rest = mutableListOf<String>()
+    var follow = false
+    var log = false
+    var timeout: Int? = null
+    var i = 0
+    while (i < args.size) {
+        when (args[i]) {
+            "--follow" -> follow = true
+            "--log" -> { follow = true; log = true }
+            "--timeout" -> timeout = args.getOrNull(++i)?.toIntOrNull() ?: error("--timeout needs a number of seconds")
+            else -> rest += args[i]
+        }
+        i++
+    }
+    if (timeout != null && !follow) error("--timeout only applies with --follow or --log")
+    return rest to if (follow) FollowOptions(timeout ?: 3600, log) else null
+}
+
+fun formatDuration(ms: Long): String {
+    val s = ms / 1000
+    return when {
+        s < 60 -> "${s}s"
+        s < 3600 -> "${s / 60}m ${s % 60}s"
+        else -> "${s / 3600}h ${s % 3600 / 60}m"
+    }
+}
+
+// Reads a running build's log in pieces through logText/progressiveText. Keeps the byte offset, and
+// the cut-off last line until the rest of it arrives.
+class LogFollower(private val buildUrl: String) {
+    private var offset = 0L
+    private var carry = ByteArray(0)
+
+    fun poll(): List<String> {
+        val conn = fetchUrl("$buildUrl/logText/progressiveText?start=$offset")
+        val bytes = conn.inputStream.use { it.readBytes() }
+        offset = conn.getHeaderField("X-Text-Size")?.toLongOrNull() ?: (offset + bytes.size)
+        val all = carry + bytes
+        val cut = all.lastIndexOf('\n'.code.toByte())
+        if (cut < 0) {
+            carry = all
+            return emptyList()
+        }
+        carry = all.copyOfRange(cut + 1, all.size)
+        return String(all, 0, cut, Charsets.UTF_8).lines()
+    }
+
+    fun rest(): List<String> =
+        if (carry.isEmpty()) emptyList() else listOf(String(carry, Charsets.UTF_8)).also { carry = ByteArray(0) }
+}
+
+// Pipeline stages, read from the log so no stage-view plugin is needed. `load` steps print their
+// script path the same way, so paths and .groovy names are skipped.
+val stageStartLine = Regex("""^\[Pipeline\] \{ \((.+)\)$""")
+val stageSkippedLine = Regex("""^Stage "(.+)" skipped due to (.+)$""")
+
+fun stageEvent(line: String): String? {
+    stageStartLine.matchEntire(line)?.let { m ->
+        val name = m.groupValues[1]
+        return if (name.startsWith("/") || name.endsWith(".groovy")) null else "▶ $name"
+    }
+    return stageSkippedLine.matchEntire(line)?.let { "skipped ${it.groupValues[1]} (${it.groupValues[2]})" }
+}
+
+fun clock(): String = java.time.LocalTime.now().withNano(0).toString()
+
+// `wait`: a queue item or a build, followed to the end. Exits 0 for SUCCESS, 1 for any other result,
+// 2 when the timeout runs out first.
+fun waitFor(ref: String, opts: FollowOptions, announce: Boolean = true): Nothing {
+    val deadline = if (opts.timeoutSec > 0) System.currentTimeMillis() + opts.timeoutSec * 1000L else Long.MAX_VALUE
+    val isQueue = ref.all(Char::isDigit) || "/queue/item/" in ref
+    val buildUrl = when {
+        isQueue -> {
+            val queueUrl = queueItemUrl(ref)
+            if (announce) {
+                println("─── Waiting for queued build ──────────────")
+                println("  Queue: $queueUrl")
+            } else {
+                println("  Waiting for the build to start...")
+            }
+            awaitQueuedBuild(queueUrl, deadline) ?: run {
+                println("  Timed out after ${opts.timeoutSec}s. Run `$cliName wait $queueUrl` to keep waiting.")
+                kotlin.system.exitProcess(2)
+            }
+        }
+        ref.startsWith("http") -> secureJenkinsUrl(ref.trimEnd('/'))
+        else -> error("Usage: $cliName wait <build-url|queue-url|queue-id> [--log] [--timeout <sec>]")
+    }
+    println()
+    kotlin.system.exitProcess(followBuild(buildUrl, deadline, opts))
+}
+
+// Follows a build until it finishes, printing stages as they start (or the whole log with --log),
+// then the result and, when it didn't succeed, the `failures` report. Returns the exit code.
+fun followBuild(buildUrl: String, deadline: Long, opts: FollowOptions): Int {
+    val statusUrl = "$buildUrl/api/json?tree=number,fullDisplayName,building,result,timestamp,estimatedDuration,duration"
+    var build = try {
+        fetchJson(statusUrl).jsonObject
+    } catch (_: java.io.FileNotFoundException) {
+        error("No build at $buildUrl")
+    }
+    build.int("number") ?: error("Not a build URL (expected .../job/<name>/<number>): $buildUrl")
+
+    println("─── Following build ───────────────────────")
+    println("  Build: ${build.str("fullDisplayName")}")
+    println("  URL: $buildUrl")
+    if (build.str("building") == "true") {
+        val estimate = build.long("estimatedDuration")?.takeIf { it > 0 }
+        println("  Started ${ago(build.long("timestamp"))}" + (estimate?.let { ", usually takes ${formatDuration(it)}" } ?: ""))
+        val log = LogFollower(buildUrl)
+        // Attaching to a build that started a while ago: summarize what it already logged.
+        var backlog = System.currentTimeMillis() - (build.long("timestamp") ?: 0L) > 60_000
+        var lastOutput = System.currentTimeMillis()
+        var errors = 0
+
+        fun show(lines: List<String>) {
+            val cleaned = lines.map(::cleanLogLine)
+            if (opts.streamLog) {
+                val shown = if (backlog && cleaned.size > 20) {
+                    println("  (${cleaned.size - 20} earlier lines skipped, see `$cliName console $buildUrl`)")
+                    cleaned.takeLast(20)
+                } else cleaned
+                shown.forEach(::println)
+                if (shown.isNotEmpty()) lastOutput = System.currentTimeMillis()
+            } else {
+                val events = cleaned.mapNotNull(::stageEvent)
+                if (backlog && events.isNotEmpty()) {
+                    println("  Stages so far: ${events.joinToString(" → ") { it.removePrefix("▶ ") }}")
+                } else {
+                    events.forEach { println("  ${clock()}  $it") }
+                }
+                if (events.isNotEmpty()) lastOutput = System.currentTimeMillis()
+            }
+            backlog = false
+        }
+
+        while (true) {
+            try {
+                show(log.poll())
+                build = fetchJson(statusUrl).jsonObject
+                errors = 0
+            } catch (e: java.io.IOException) {
+                if (++errors >= 5) throw e
+                println("  ${clock()}  request failed (${e.message}), retrying")
+            }
+            if (build.str("building") != "true") break
+            val now = System.currentTimeMillis()
+            if (now >= deadline) {
+                println()
+                println("  Timed out, the build is still running: $buildUrl")
+                println("  Run `$cliName wait $buildUrl` to keep following it.")
+                return 2
+            }
+            if (!opts.streamLog && now - lastOutput >= 5 * 60_000) {
+                val elapsed = now - (build.long("timestamp") ?: now)
+                val left = estimate?.let { (it - elapsed).takeIf { l -> l > 0 } }?.let { ", about ${formatDuration(it)} left" } ?: ""
+                println("  ${clock()}  still running, ${formatDuration(elapsed)} in$left")
+                lastOutput = now
+            }
+            Thread.sleep(if (opts.streamLog) 3000 else 10_000)
+        }
+        // The log can still grow a little after the build is marked finished.
+        show(log.poll() + log.rest())
+    }
+
+    val result = build.str("result") ?: "?"
+    println()
+    println("─── Result ────────────────────────────────")
+    println("  ${build.str("fullDisplayName")}: $result" + (build.long("duration")?.let { " after ${formatDuration(it)}" } ?: ""))
+    if (result == "SUCCESS") {
+        println("  URL: $buildUrl")
+        return 0
+    }
+    println()
+    showFailures(buildUrl, limit = 10, refresh = true)
+    return 1
 }
 
 // ── artifacts ─────────────────────────────────────────────────────────────
@@ -1336,13 +1534,16 @@ val failureMarkers = mutableListOf(
     LogMarker("pipeline", Regex("""^ERROR: """)),
 )
 
+// Jenkins hides console notes (links, step markers) as ESC[8m ha:<base64> ESC[0m. consoleText drops
+// them, but logText/progressiveText keeps them.
+private val consoleNote = Regex("""\u001B\[8mha:[^\u001B]*\u001B\[0m""")
 private val logTimestamp = Regex("""^\[\d{4}-\d\d-\d\dT[\d:.]+Z] """)
 private val ansiColor = Regex("""\u001B\[[0-9;]*m""")
 // Compiler output names files by their absolute workspace path, which says nothing a repo path doesn't.
 private val workspacePath = Regex("""(file://)?/\S*?/workspace/[^/\s]+/""")
 
 fun cleanLogLine(line: String): String =
-    line.replace(logTimestamp, "").replace(ansiColor, "").replace(workspacePath, "")
+    line.replace(consoleNote, "").replace(logTimestamp, "").replace(ansiColor, "").replace(workspacePath, "")
 
 // Groups of (1-based line number, text): a marker line plus the lines it pulls in.
 fun findFailureLines(text: String, markers: List<LogMarker>): List<List<Pair<Int, String>>> {
@@ -1627,6 +1828,20 @@ fun showSkill() {
           trigger <job-url> [key=value...]   POST buildWithParameters; prints the queue URL
           rebuild <job-url>                  Rebuild the last failed build with its same parameters
           queue <queue-url-or-id> [timeout]  Poll a queue item until the build starts (default 300s)
+          wait <build|queue-url|queue-id> [--timeout sec] [--log]
+                                             Read-only. Follows a build until it ends: stages as they
+                                             start, a progress line every 5 minutes, then the result.
+                                             If it did not succeed, the `failures` report follows.
+                                             Exit 0 = SUCCESS, 1 = any other result, 2 = timed out
+                                             (default 3600s, 0 = no limit; the build keeps running).
+                                             --log streams the whole console instead of stages. That is
+                                             tens of thousands of lines for a Gradle build, so don't
+                                             use it as an agent.
+          --follow, --log, --timeout on trigger, rebuild, run-job and run: after triggering, wait
+                                             for that build the same way. The trigger is still a
+                                             write that needs approval. Ask the user before waiting
+                                             on any build, even an approved trigger: they may want
+                                             to check it themselves.
           abort <build-url>                  Stop a running build; refuses if it already finished
           run-job <jobName> [key=value...]   Same, but resolves params from the jobs map
           run [<jobName>]                    Interactive param prompt
@@ -1656,7 +1871,8 @@ fun showSkill() {
           4. Find why a job failed: failures <build-url>, then grep the printed Log: file for more
           5. Change a job config:   get-job-config <ref> > c.xml, edit, update-job-config <ref> c.xml
           6. Verify config history: config-history <ref>   (proves what actually changed, by whom)
-          7. Re-trigger with params: trigger <job-url> tag=X channel=beta
+          7. Re-trigger with params: trigger <job-url> tag=X channel=beta --follow
+          8. Watch a running build:  ask the user first, then wait <build-url> in the background
 
         Notes:
           - HTTP queue/build URLs for the configured host are upgraded to HTTPS
@@ -1712,7 +1928,8 @@ fun runCli(rawArgs: Array<String>) {
             runJob(name, args.drop(2))
         }
         "run" -> {
-            interactiveRun(args.getOrNull(1))
+            val (rest, follow) = takeFollowFlags(args.drop(1))
+            interactiveRun(rest.firstOrNull(), follow)
         }
         "jobs" -> {
             println("Server: $jenkinsBaseUrl")
@@ -1787,11 +2004,19 @@ fun runCli(rawArgs: Array<String>) {
         }
         "rebuild" -> {
             val ref = args.getOrNull(1) ?: error("Usage: $cliName rebuild <jobName-or-url>")
-            rebuildLastFailed(ref)
+            val (rest, follow) = takeFollowFlags(args.drop(2))
+            if (rest.isNotEmpty()) error("Unexpected arguments: ${rest.joinToString(" ")}")
+            rebuildLastFailed(ref, follow)
         }
         "abort" -> {
             val ref = args.getOrNull(1) ?: error("Usage: $cliName abort <build-url>")
             abortBuild(ref)
+        }
+        "wait" -> {
+            val (rest, follow) = takeFollowFlags(args.drop(1) + "--follow")
+            val ref = rest.singleOrNull()
+                ?: error("Usage: $cliName wait <build-url|queue-url|queue-id> [--log] [--timeout <sec>]")
+            waitFor(ref, follow!!)
         }
         "queue" -> {
             val ref = args.getOrNull(1) ?: error("Usage: $cliName queue <queue-url-or-id> [timeoutSec]")
