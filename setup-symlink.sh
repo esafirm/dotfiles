@@ -120,7 +120,6 @@ fi
 setup_link "$SETUP_ROOT/.agents/skills" "$HOME/.gemini/config/skills"
 
 ## CLI tools
-setup_link "$SETUP_ROOT/kotlin/kscripts/jenkins-cli.main.kts" "$HOME/scripts/jenkins-cli.main.kts"
 setup_link "$SETUP_ROOT/bin/ai-trash" "$HOME/.local/bin/ai-trash"
 setup_link "$SETUP_ROOT/bin/opencode-claude" "$HOME/.local/bin/opencode-claude"
 setup_link "$SETUP_ROOT/bin/opencode-profile" "$HOME/.local/bin/opencode-profile"

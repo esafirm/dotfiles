@@ -18,6 +18,15 @@ if [ -f "$SECRETS_FILE" ]; then
     done
 fi
 
-KTS="${DOT:-$HOME/dotfiles}/kotlin/kscripts/jenkins-cli.main.kts"
+# JENKINS_CLI_KTS lets another entry point that imports jenkins-core.kts (e.g. bl-jenkins in
+# bandlab-brain) reuse this credential loading and classpath.
+KTS="${JENKINS_CLI_KTS:-${DOT:-$HOME/dotfiles}/kotlin/kscripts/jenkins-cli.main.kts}"
+# main-kts caches a compiled script by the entry file's text only, so an edit to the imported
+# jenkins-core.kts would keep running the old build. A cache dir per core checksum recompiles once
+# after each core change. Old dirs are left behind, a few hundred KB each.
+CORE_SUM=$(cksum < "${DOT:-$HOME/dotfiles}/kotlin/kscripts/jenkins-core.kts" | cut -d' ' -f1)
+export KOTLIN_MAIN_KTS_COMPILED_SCRIPTS_CACHE_DIR="${XDG_CACHE_HOME:-$HOME/.cache}/jenkins-cli/$CORE_SUM"
+mkdir -p "$KOTLIN_MAIN_KTS_COMPILED_SCRIPTS_CACHE_DIR"
+
 M2="${HOME}/.m2/repository/org/jetbrains/kotlinx"
 exec kotlin -cp "$M2/kotlinx-serialization-json-jvm/1.6.3/kotlinx-serialization-json-jvm-1.6.3.jar:$M2/kotlinx-serialization-core-jvm/1.6.3/kotlinx-serialization-core-jvm-1.6.3.jar" "$KTS" "$@"

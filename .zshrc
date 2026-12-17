@@ -135,7 +135,7 @@ export PATH="$HOME/.local/bin:$PATH"
 export PATH=$HOME/.opencode/bin:$PATH
 
 # Jenkins CLI
-alias jk='kotlin $DOT/kotlin/kscripts/jenkins-cli.main.kts'
+alias jk='jenkins'
 
 # bun completions
 [ -s "$HOME/.bun/_bun" ] && source "$HOME/.bun/_bun"
