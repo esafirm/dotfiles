@@ -36,7 +36,6 @@ export HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK=1
 
 # Non Cask
 NONCASK=(
-    mitmproxy
     ssh-copy-id
     tmux
     httpie
@@ -47,8 +46,7 @@ NONCASK=(
     tree
     ripgrep
     safe-rm
-    tldr
-    wd
+    tlrc
     git-secret
     go
     tokei
@@ -62,6 +60,7 @@ NONCASK=(
 ## This is now more like a GUI app
 
 CASKS=(
+    mitmproxy
     google-chrome
     visual-studio-code
     transmission
@@ -83,7 +82,11 @@ for kind in formula cask; do
         if grep -Fxq "$item" <<< "$installed"; then
             printf '  Already installed: %s\n' "$item"
         else
-            setup_run brew install --"$kind" "$item"
+            if [[ "$kind" == cask ]]; then
+                setup_run brew install --cask --adopt "$item"
+            else
+                setup_run brew install --formula "$item"
+            fi
         fi
     done
 done

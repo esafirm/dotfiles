@@ -288,7 +288,7 @@ PY
         self.assertNotIn("brew install --formula fzf", calls)
         self.assertNotIn("brew install --cask ghostty", calls)
         self.assertIn("brew install --formula tmux", calls)
-        self.assertIn("brew install --cask google-chrome", calls)
+        self.assertIn("brew install --cask --adopt google-chrome", calls)
         for forbidden in ("upgrade", "update", "cleanup", "curl", "claude", "herdr"):
             self.assertNotIn(forbidden, calls)
         self.assertEqual(list(self.home.iterdir()), [])
