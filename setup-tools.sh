@@ -24,5 +24,11 @@ if ! command -v clang >/dev/null 2>&1; then
     exit 0
 fi
 
+# A selected Xcode can be older than the Command Line Tools SDK, and its linker
+# then fails on libSystem.tbd. Prefer the Command Line Tools toolchain.
+if [[ -z "${DEVELOPER_DIR:-}" && -d /Library/Developer/CommandLineTools ]]; then
+    export DEVELOPER_DIR=/Library/Developer/CommandLineTools
+fi
+
 setup_run npm --prefix "$SWEEP" ci --no-audit --no-fund
 setup_run npm --prefix "$SWEEP" run install-bin
