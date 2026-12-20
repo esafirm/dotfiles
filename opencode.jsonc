@@ -141,8 +141,6 @@
     { "action": "shell", "resource": "git status*", "effect": "allow" },
     { "action": "shell", "resource": "grep *", "effect": "allow" },
     { "action": "shell", "resource": "head *", "effect": "allow" },
-    { "action": "shell", "resource": "herdr agent get *", "effect": "allow" },
-    { "action": "shell", "resource": "herdr agent read *", "effect": "allow" },
     { "action": "shell", "resource": "javap *", "effect": "allow" },
     { "action": "shell", "resource": "ls", "effect": "allow" },
     { "action": "shell", "resource": "ls *", "effect": "allow" },

@@ -79,7 +79,6 @@ if [[ -d "$HOME/.claude-work" ]]; then
   setup_link "$SETUP_ROOT/.agents/AGENTS.md" "$HOME/.claude-work/CLAUDE.md"
   setup_link "$SETUP_ROOT/.config/claude/work-settings.json" "$HOME/.claude-work/settings.json"
 fi
-setup_link "$SETUP_ROOT/.config/claude/hooks/herdr-agent-state.sh" "$HOME/.claude/hooks/herdr-agent-state.sh"
 setup_link "$SETUP_ROOT/.config/claude/statusline-command.sh" "$HOME/.claude/statusline-command.sh"
 
 ## OpenCode
@@ -87,10 +86,8 @@ setup_link "$SETUP_ROOT/opencode.jsonc" "$HOME/.config/opencode/opencode.jsonc"
 setup_link "$SETUP_ROOT/.agents/AGENTS.md" "$HOME/.config/opencode/AGENTS.md"
 setup_link "$SETUP_ROOT/.config/opencode/cli.json" "$HOME/.config/opencode/cli.json"
 setup_link "$SETUP_ROOT/.config/opencode/tui.jsonc" "$HOME/.config/opencode/tui.jsonc"
-setup_link "$SETUP_ROOT/.config/opencode/herdr-tui-session.js" "$HOME/.config/opencode/herdr-tui-session.js"
 setup_link "$SETUP_ROOT/.config/opencode/plugins/auto-mode" "$HOME/.config/opencode/plugins/auto-mode"
 setup_link "$SETUP_ROOT/.config/opencode/plugins/claude-profile" "$HOME/.config/opencode/plugins/claude-profile"
-setup_link "$SETUP_ROOT/.config/opencode/plugins/herdr-agent-state.js" "$HOME/.config/opencode/plugins/herdr-agent-state.js"
 setup_link "$SETUP_ROOT/.config/opencode/package.json" "$HOME/.config/opencode/package.json"
 setup_link "$SETUP_ROOT/.config/opencode/package-lock.json" "$HOME/.config/opencode/package-lock.json"
 setup_link "$SETUP_ROOT/.config/opencode/.gitignore" "$HOME/.config/opencode/.gitignore"
@@ -128,12 +125,6 @@ setup_link "$SETUP_ROOT/bin/ofm" "$HOME/.local/bin/ofm"
 setup_link "$SETUP_ROOT/bin/firebase-mcp" "$HOME/.local/bin/firebase-mcp"
 setup_link "$SETUP_ROOT/bin/play-store-mcp" "$HOME/.local/bin/play-store-mcp"
 setup_link "$SETUP_ROOT/kotlin/kscripts/jenkins" "$SETUP_ROOT/bin/jenkins"
-
-## herdr
-setup_link "$SETUP_ROOT/.config/herdr/config.toml" "$HOME/.config/herdr/config.toml"
-setup_link "$SETUP_ROOT/.config/herdr/presentation.toml" "$HOME/.config/herdr/presentation.toml"
-setup_link "$SETUP_ROOT/bin/herdr-presentation" "$HOME/.local/bin/herdr-presentation"
-setup_link "$SETUP_ROOT/bin/herdr-presentation-status" "$HOME/.local/bin/herdr-presentation-status"
 
 ## Ghostty
 setup_link "$SETUP_ROOT/.config/ghostty/config" "$HOME/.config/ghostty/config"

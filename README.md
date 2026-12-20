@@ -30,12 +30,12 @@ Run `./setup.sh`. It previews the changes and asks before applying them (default
 ```
 
 Setup finds the repository from its own location, not `$DOT` or your working directory.
-It skips correct links, missing optional sources, installed packages, and installed herdr plugins.
-Oh My Zsh and herdr are optional. Missing tools are reported and their steps skipped.
+It skips correct links, missing optional sources, and installed packages.
+Oh My Zsh is optional. Missing tools are reported and their steps skipped.
 Homebrew is installed only when missing. Formulae and casks use separate install commands.
-There is no bulk upgrade, cleanup, plugin uninstall, or recursive skill deletion. Homebrew
+There is no bulk upgrade, cleanup, or recursive skill deletion. Homebrew
 can still install or upgrade dependencies required by a new package. Installers may prompt
-for sudo, and herdr plugins are third-party code.
+for sudo.
 Homebrew metadata is not refreshed automatically. If an install fails because metadata
 is stale, run `brew update` yourself before retrying. This does not upgrade packages.
 

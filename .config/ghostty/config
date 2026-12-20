@@ -19,7 +19,7 @@ mouse-hide-while-typing = true
 
 # macOS Option key handling
 # Default (false) makes Opt+P type π and Opt+N type ˜, so Alt-based apps
-# (zsh readline, herdr) never see Alt+P / Alt+N / Opt+Backspace.
+# (zsh readline) never see Alt+P / Alt+N / Opt+Backspace.
 # `left` = left Opt acts as Alt, right Opt still types special chars.
 # Use `true` if you have no need for Opt-typed unicode chars.
 macos-option-as-alt = left
@@ -35,12 +35,4 @@ keybind = cmd+shift+option+j=unbind
 keybind = opt+backspace=text:\x1b\x7f
 keybind = opt+delete=text:\x1bd
 
-# herdr owns Alt-bindings (alt+p / alt+n / alt+o etc. per ~/.config/herdr/config.toml),
-# so no tmux-style alt keybinds here. Ghostty keybinds would swallow them
-# before herdr ever sees them. The presentation macro below is the exception:
-# it intentionally forwards Herdr chords.
 confirm-close-surface = false
-
-# Presentation/reader mode. Sends Herdr's prefix+shift+z chord; the mode script
-# handles zoom, font size, fullscreen, and replays the sidebar chord.
-keybind = cmd+alt+z=text:\x02Z

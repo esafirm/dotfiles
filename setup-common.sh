@@ -8,7 +8,7 @@ export SETUP_BACKUP_DIR="${SETUP_BACKUP_DIR:-$HOME/.dotfiles-backups/$(date +%Y%
 SETUP_STATE_FILE="${XDG_STATE_HOME:-$HOME/.local/state}/dotfiles/applied"
 
 # Setup steps in run order.
-SETUP_STEPS=(links t3 theme brew plugins tools)
+SETUP_STEPS=(links t3 theme brew tools)
 
 # Repo paths whose changes mean a step must run again. Linked files are left
 # out: a link already shows their current content without rerunning setup.
@@ -18,7 +18,6 @@ setup_step_paths() {
     t3) printf '%s\n' setup-t3.sh .config/t3 ;;
     theme) printf '%s\n' themes/setup.sh ;;
     brew) printf '%s\n' setup-brew.sh ;;
-    plugins) printf '%s\n' .config/herdr/setup.sh ;;
     tools) printf '%s\n' setup-tools.sh tools/sweep ;;
   esac
 }

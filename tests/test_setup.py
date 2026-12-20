@@ -15,7 +15,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = (
     "setup.sh", "setup-common.sh", "setup-symlink.sh", "setup-t3.sh", "setup-brew.sh", "setup-tools.sh",
-    "themes/setup.sh", ".config/herdr/setup.sh", "bin/dotfiles-status",
+    "themes/setup.sh", "bin/dotfiles-status",
     ".config/t3/settings.json", ".config/t3/client-settings.json",
     ".config/t3/themes/dotfiles.json",
 )
@@ -52,8 +52,7 @@ class SetupSafetyTest(unittest.TestCase):
             "CALL_LOG": str(self.work / "calls"),
             "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1",
             "FAKE_BREW_FORMULAE": "", "FAKE_BREW_CASKS": "",
-            "FAKE_PLUGINS": "", "FAKE_BREW_FAIL": "0",
-            "FAKE_BREW_LIST_FAIL": "0", "FAKE_HERDR_LIST_FAIL": "0",
+            "FAKE_BREW_FAIL": "0", "FAKE_BREW_LIST_FAIL": "0",
         }
         subprocess.run(["git", "init", "-q", str(self.repo)], env=self.env, check=True)
         self.stub("uname", "printf 'Darwin\\n'\n")
@@ -66,15 +65,6 @@ case "$1 $2" in
   'list --formula') printf '%s\n' "$FAKE_BREW_FORMULAE" ;;
   'list --cask') printf '%s\n' "$FAKE_BREW_CASKS" ;;
   'install --formula'|'install --cask') [[ "$FAKE_BREW_FAIL" != 1 ]] ;;
-  *) exit 99 ;;
-esac
-''')
-        self.stub("herdr", '''
-printf 'herdr %s\n' "$*" >> "$CALL_LOG"
-if [[ "$1 $2" == 'plugin list' && "$FAKE_HERDR_LIST_FAIL" == 1 ]]; then exit 1; fi
-case "$1 $2" in
-  'plugin list') printf '%s\n' "$FAKE_PLUGINS" ;;
-  'plugin install'|'server reload-config') ;;
   *) exit 99 ;;
 esac
 ''')
@@ -289,16 +279,9 @@ PY
         self.assertNotIn("brew install --cask ghostty", calls)
         self.assertIn("brew install --formula tmux", calls)
         self.assertIn("brew install --cask --adopt google-chrome", calls)
-        for forbidden in ("upgrade", "update", "cleanup", "curl", "claude", "herdr"):
+        for forbidden in ("upgrade", "update", "cleanup", "curl", "claude"):
             self.assertNotIn(forbidden, calls)
         self.assertEqual(list(self.home.iterdir()), [])
-
-    def test_plugins_keep_existing_and_stale_plugins(self):
-        self.env["FAKE_PLUGINS"] = "- esafirm.herdr-all-hands [github:esafirm/herdr-all-hands@abc]"
-        self.run_setup("--only", "plugins", "--yes")
-        self.assertNotIn("plugin install", self.calls())
-        self.assertNotIn("uninstall", self.calls())
-        self.assertIn("reload-config", self.calls())
 
     def t3_settings(self, content):
         settings = self.home / ".t3/userdata/settings.json"
@@ -430,10 +413,6 @@ esac
         self.assertIn("t3 CLI not found", output)
         self.assertTrue((settings.parent / "themes/dotfiles.json").exists())
 
-    def test_missing_plugin_is_installed_only_during_apply(self):
-        self.run_setup("--only", "plugins", "--yes")
-        self.assertEqual(self.calls().count("herdr plugin install esafirm/herdr-all-hands --yes"), 1)
-
     def test_failure_stops_and_names_the_step(self):
         self.env["FAKE_BREW_FAIL"] = "1"
         output = self.run_setup("--only", "brew", "--yes", expected=1)
@@ -441,13 +420,11 @@ esac
         self.assertEqual(self.calls().count("brew install"), 1)
 
     def test_preview_failures_name_step_without_claiming_partial_changes(self):
-        for step, flag in (("brew", "FAKE_BREW_LIST_FAIL"), ("plugins", "FAKE_HERDR_LIST_FAIL")):
-            self.env[flag] = "1"
-            output = self.run_setup("--only", step, "--dry-run", expected=1)
-            self.assertIn(f"Setup stopped during {step} (preview)", output)
-            self.assertIn("Nothing changed.", output)
-            self.assertNotIn("Earlier steps", output)
-            self.env[flag] = "0"
+        self.env["FAKE_BREW_LIST_FAIL"] = "1"
+        output = self.run_setup("--only", "brew", "--dry-run", expected=1)
+        self.assertIn("Setup stopped during brew (preview)", output)
+        self.assertIn("Nothing changed.", output)
+        self.assertNotIn("Earlier steps", output)
         self.assertEqual(list(self.home.iterdir()), [])
 
     def test_syntax_failure_names_step_before_any_changes(self):
@@ -459,11 +436,10 @@ esac
         self.assertEqual(list(self.home.iterdir()), [])
 
     def test_only_prints_warnings_for_selected_steps(self):
-        for step in ("links", "t3", "theme", "brew", "plugins", "tools"):
+        for step in ("links", "t3", "theme", "brew", "tools"):
             output = self.run_setup("--only", step, "--dry-run")
             self.assertEqual("Claude MCP entries" in output, step == "links")
             self.assertEqual("T3 Code provider settings" in output, step == "t3")
-            self.assertEqual("Plugins may download" in output, step == "plugins")
 
     def test_absent_mcp_removals_are_quiet(self):
         output = self.run_setup("--only", "links", "--yes")
@@ -548,7 +524,7 @@ esac
         self.assertEqual(self.calls(), "")
 
     def test_lower_level_scripts_reject_options_instead_of_applying_them(self):
-        for script in ("setup-symlink.sh", "setup-brew.sh", "themes/setup.sh", ".config/herdr/setup.sh"):
+        for script in ("setup-symlink.sh", "setup-brew.sh", "themes/setup.sh"):
             result = subprocess.run(
                 ["/bin/bash", str(self.repo / script), "--dry-run"],
                 cwd=self.work, env=self.env, stdin=subprocess.DEVNULL,
@@ -584,7 +560,7 @@ esac
 
         self.run_setup("--only", "brew", "--dry-run")
         self.assertFalse((self.work / "state").exists())
-        self.assertIn("setup needed for links, t3, theme, brew, plugins, tools.", hint())
+        self.assertIn("setup needed for links, t3, theme, brew, tools.", hint())
 
         self.run_setup("--only", "brew", "--yes")
         stamp = (self.work / "state/dotfiles/applied").read_text().split()
@@ -593,7 +569,7 @@ esac
 
         with (self.repo / "setup-brew.sh").open("a") as script:
             script.write("\n# changed\n")
-        self.assertIn("setup needed for links, t3, theme, brew, plugins, tools.", hint())
+        self.assertIn("setup needed for links, t3, theme, brew, tools.", hint())
 
     def test_bash_syntax(self):
         for script in (s for s in SCRIPTS if s.endswith(".sh")):

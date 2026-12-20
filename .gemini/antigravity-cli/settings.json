@@ -53,8 +53,6 @@
       "command(go env)",
       "command(grep)",
       "command(head)",
-      "command(herdr agent get)",
-      "command(herdr agent read)",
       "command(javap)",
       "command(jq)",
       "command(ls)",
