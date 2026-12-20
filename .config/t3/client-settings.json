@@ -36,5 +36,14 @@
   "sidebarThreadSortOrder": "updated_at",
   "timestampFormat": "locale",
   "wordWrap": true,
-  "mathRenderingEnabled": false
+  "mathRenderingEnabled": false,
+  "boringSidebarEnabled": true,
+  "browserRecordingShowKeyPresses": true,
+  "browserRecordingShowMousePresses": true,
+  "threadDetailsItems": {
+    "changes": false,
+    "openIn": false,
+    "scripts": false,
+    "usage": true
+  }
 }

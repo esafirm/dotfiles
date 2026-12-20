@@ -86,7 +86,9 @@ updated="$(
         | .displayName = $name
         | .config = ((.config // {}) + $config);
 
-      . * $shared[0]
+      # Model selections name a provider instance, so they are applied after the instances below.
+      ($shared[0] | del(.defaultModelSelection, .fallbackModelSelection)) as $prefs
+      | . * $prefs
       | .providerInstances = (.providerInstances // {})
       | .providerInstances.opencode =
           configure(.providerInstances.opencode; "opencode"; "OpenCode"; {"binaryPath": $opencodeBin})
@@ -95,15 +97,25 @@ updated="$(
           configure(.providerInstances.opencodeFree; "opencode"; "Free Models"; {"binaryPath": $opencodeFreeBin})
       | .providerInstances.codex =
           configure(.providerInstances.codex; "codex"; "Codex"; codexConfig)
+      | .providerInstances.opencodeFree.accentColor //= "#fe0044"
+      # Each agy instance signs in on its own: T3 keys its home by instance id, so the work
+      # account stays in agy_work no matter which binary it runs.
       | if $agyBin == "" then . else
           .providerInstances.antigravity =
             configure(.providerInstances.antigravity; "antigravity"; "Antigravity"; {"binaryPath": $agyBin})
+          | .providerInstances.agy_work =
+            configure(.providerInstances.agy_work; "antigravity"; "AGY Work"; {"binaryPath": $agyBin})
+          | .providerInstances.agy_work.accentColor //= "#d30c24"
         end
       | .providerInstances.claudeAgent =
           configure(.providerInstances.claudeAgent; "claudeAgent"; "Claude Work"; ({"homePath": $workConfig} + claudeBinary))
       | .providerInstances.claudeAgentPersonal =
           (configure(.providerInstances.claudeAgentPersonal; "claudeAgent"; "Claude Personal"; claudeBinary)
            | .config |= del(.homePath))
+      # Skip a shared selection whose instance this machine lacks (no agy), and keep the local one.
+      | reduce ("defaultModelSelection", "fallbackModelSelection") as $key (.;
+          ($shared[0][$key].instanceId // "") as $id
+          | if $id != "" and .providerInstances[$id] != null then .[$key] = $shared[0][$key] else . end)
     ' "$settings"
 )"
 
@@ -131,7 +143,7 @@ printf '  Configure T3 Code providers in %s\n' "$settings"
 printf '    opencode -> %s\n' "$opencode_bin"
 printf '    Free Models -> %s\n' "$opencode_free_bin"
 printf '    Codex -> %s\n' "${codex_bin:-codex from PATH}"
-printf '    Antigravity -> %s\n' "${agy_bin:-unchanged (no ~/.local/bin/agy)}"
+printf '    Antigravity, AGY Work -> %s\n' "${agy_bin:-unchanged (no ~/.local/bin/agy)}"
 printf '    Claude Work -> %s\n' "$work_config"
 printf '    Claude Personal -> host default (no CLAUDE_CONFIG_DIR)\n'
 

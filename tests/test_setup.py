@@ -364,6 +364,22 @@ PY
         self.assertEqual(antigravity["driver"], "antigravity")
         self.assertEqual(antigravity["displayName"], "Antigravity")
         self.assertEqual(antigravity["config"], {"authMethod": "oauth-personal", "binaryPath": str(agy)})
+        configured = json.loads(settings.read_text())
+        work = configured["providerInstances"]["agy_work"]
+        self.assertEqual(work["driver"], "antigravity")
+        self.assertEqual(work["displayName"], "AGY Work")
+        self.assertEqual(work["config"], {"binaryPath": str(agy)})
+        self.assertEqual(configured["fallbackModelSelection"]["instanceId"], "antigravity")
+
+    def test_t3_keeps_local_selection_when_shared_instance_is_missing(self):
+        local = {"instanceId": "codex", "model": "local"}
+        settings = self.t3_settings(json.dumps({"fallbackModelSelection": local}))
+        self.run_setup("--only", "t3", "--yes")
+        configured = json.loads(settings.read_text())
+        self.assertNotIn("antigravity", configured["providerInstances"])
+        self.assertNotIn("agy_work", configured["providerInstances"])
+        self.assertEqual(configured["fallbackModelSelection"], local)
+        self.assertEqual(configured["defaultModelSelection"]["instanceId"], "claudeAgent")
 
     def test_t3_dry_run_does_not_write(self):
         original = '{"providerInstances": {"codex": {"driver": "codex", "enabled": false}}}\n'

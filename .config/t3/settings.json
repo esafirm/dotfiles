@@ -1,9 +1,36 @@
 {
   "idleCompaction": "onReturn",
   "favorites": [
-    {"provider": "opencode", "model": "claude-agent/sonnet"},
-    {"provider": "opencode", "model": "opencode-go/deepseek-v4.1-flash"},
-    {"provider": "claudeAgent", "model": "claude-opus-5-5"},
-    {"provider": "opencode", "model": "claude-agent/opus"}
-  ]
+    {
+      "provider": "opencode",
+      "model": "claude-agent/sonnet"
+    },
+    {
+      "provider": "opencode",
+      "model": "opencode-go/deepseek-v4.1-flash"
+    },
+    {
+      "provider": "claudeAgent",
+      "model": "claude-opus-5-5"
+    },
+    {
+      "provider": "opencode",
+      "model": "claude-agent/opus"
+    }
+  ],
+  "autoResumeLimitedThreads": true,
+  "defaultModelSelection": {
+    "instanceId": "claudeAgent",
+    "model": "claude-opus-5-5",
+    "options": [
+      {
+        "id": "effort",
+        "value": "high"
+      }
+    ]
+  },
+  "fallbackModelSelection": {
+    "instanceId": "antigravity",
+    "model": "gemini-4-neon"
+  }
 }

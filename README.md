@@ -128,6 +128,10 @@ first. The step needs `jq` and is skipped when the settings file does not exist.
   unchanged when agy is not installed. T3 does not reuse the `agy` login. It
   runs agy with its own `GEMINI_HOME` per instance, so sign in once from
   Settings > Providers > Antigravity on each machine.
+- `agy_work` ("AGY Work") is a second agy instance for the work Google account,
+  set up the same way. T3 keys each instance's home by its id
+  (`providers/antigravity/<sha256 of id>`), so the two logins stay separate,
+  and changing the binary path keeps the login.
 - `claudeAgent` ("Claude Work") uses `~/.claude-work` as its
   `CLAUDE_CONFIG_DIR`.
 - `claudeAgentPersonal` ("Claude Personal") leaves `CLAUDE_CONFIG_DIR` unset,
@@ -167,6 +171,10 @@ The files are merged rather than symlinked because T3 writes its own settings
 and provider paths differ between machines. Logins, browser profiles, onboarding,
 project overrides, desktop state, and caches are not shared. Hidden-model lists
 remain local because installed providers and available models can differ.
+Worktree cleanup (`storageCleanup`) also stays local, because it deletes
+worktrees on its own. The shared default and fallback models apply only when
+their provider instance exists on that machine. Without agy, the local fallback
+stays.
 Install Fira Code separately if you want the same code font.
 
 Upstream documents [server model preferences](https://github.com/pingdotgg/t3code/blob/main/docs/user/composer.md)
