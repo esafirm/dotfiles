@@ -88,7 +88,7 @@
       "mcp__play-store__promote_release"
     ]
   },
-  "model": "opus",
+  "model": "sonnet",
   "hooks": {
     "SessionStart": [
       {
