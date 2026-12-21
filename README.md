@@ -69,6 +69,11 @@ config, the sweep sources). Run `dotfiles-status` to see the commit, how far it 
 upstream (it fetches first, `--no-fetch` skips that), and which steps need a rerun.
 New interactive shells print one line when a step needs a rerun, from local state only.
 
+`dotfiles-status --verify` checks the machine itself instead of the record: it dry-runs
+the links, t3 and theme steps and lists whatever they would still change (a missing
+`~/.local/bin` link, a T3 provider that is not registered). It exits 1 on drift, and
+names the `setup.sh --only` command that fixes each step.
+
 Safety checks (isolated homes and fake installers, no actual installs):
 `python3 -B tests/test_setup.py`.
 

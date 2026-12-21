@@ -1,23 +1,51 @@
 #!/usr/bin/env bash
 # Show the dotfiles commit on this machine and which setup steps need a rerun.
-# Usage: dotfiles-status [--no-fetch] [--hint]
+# Usage: dotfiles-status [--no-fetch] [--hint] [--verify]
 #   --no-fetch  Compare with upstream as of the last fetch
 #   --hint      Print one line only when something needs attention. Never fetches.
+#   --verify    Dry-run the links, t3 and theme steps and list what is still out of sync
+#               on this machine (missing links, unregistered T3 providers). Exits 1 on drift.
 set -euo pipefail
 source "$(dirname -- "${BASH_SOURCE[0]}")/../setup-common.sh"
 
 fetch=1
 hint=0
+verify=0
 for arg in "$@"; do
   case "$arg" in
     --no-fetch) fetch=0 ;;
     --hint) hint=1; fetch=0 ;;
-    -h|--help) sed -n '2,5p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    --verify) verify=1; fetch=0 ;;
+    -h|--help) sed -n '2,7p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) printf 'Unknown option: %s\n' "$arg" >&2; exit 2 ;;
   esac
 done
 
 repo() { git -C "$SETUP_ROOT" "$@"; }
+
+# The applied-step record only says setup ran once. This asks the setup scripts what
+# they would change right now, so a missing link or an unregistered T3 provider shows up.
+if (( verify )); then
+  drift=0
+  for step in links t3 theme; do
+    case "$step" in
+      links) script=setup-symlink.sh ;;
+      t3) script=setup-t3.sh ;;
+      theme) script=themes/setup.sh ;;
+    esac
+    # Two-space lines are actions. "Already", "Skip" and "Keeping" lines mean nothing to do.
+    pending="$(SETUP_DRY_RUN=1 SETUP_BACKUP_DIR=/nonexistent bash "$SETUP_ROOT/$script" 2>&1 |
+      grep -E '^  (Link|Back up|Write|Publish|Configure|Add|Append|Set) ' | sed 's| -> /nonexistent.*||' || true)"
+    if [[ -z "$pending" ]]; then
+      printf '%-6s in sync\n' "$step"
+    else
+      drift=1
+      printf '%-6s out of sync:\n%s\n' "$step" "$pending"
+      printf '       fix: %s/setup.sh --only %s\n' "$SETUP_ROOT" "$step"
+    fi
+  done
+  exit "$drift"
+fi
 
 # Setup steps
 stale=""
