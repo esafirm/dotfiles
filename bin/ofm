@@ -10,6 +10,9 @@ set -euo pipefail
 # Pinned to a reviewed tag. Read the diff before bumping OFM_VERSION.
 # Used by opencode-free, which T3 runs as the "Free Models" provider.
 
+# T3 launches this with a bare PATH, which has no Homebrew node.
+PATH="$PATH:/opt/homebrew/bin:/usr/local/bin"
+
 OFM_VERSION="${OFM_VERSION:-v3.1.0}"
 OFM_REPO="https://github.com/Ebony-Vinyl/dsh-our-free-model"
 OFM_SRC="${OFM_SRC:-$HOME/.local/share/our-free-model/$OFM_VERSION}"
