@@ -21,6 +21,14 @@ When a plan pivots mid-session, regenerate the removal list from
 architecture changes. Verify the list against the current diff before
 staging, and compile/test the affected modules afterwards.
 
+## Paid Actions Need Confirmation
+
+Applies to every agent and every subagent. Pass this section on when you brief one.
+
+- Anything that costs money needs my explicit confirmation before it runs. That includes paid API calls, `treg call`, metered cloud resources, purchases and top-ups. Ask first, with the tool, the price per call and the expected total. My picking an option, a plan or a "recommended" choice is not approval to spend.
+- Generate images with a subscription agent first: Codex (`codex`, its built-in image generation) or Antigravity (`agy`). Use a paid image API (treg, Gemini Image, GPT Image, Seedream and the like) only when I explicitly tell you to generate with an API, and still confirm the cost first.
+- When you brief a subagent, tell it to stop and ask before spending money. A subagent never spends money on its own.
+
 ## Git Worktrees
 
 Never create a worktree on your own. Ask first, every time, and say why you think
