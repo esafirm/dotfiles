@@ -61,10 +61,22 @@ install() {
   git -c advice.detachedHead=false clone --quiet --depth 1 --branch "$OFM_VERSION" "$OFM_REPO" "$OFM_SRC"
 }
 
+# A service killed with SIGKILL, for example with its launcher's process group, leaves
+# service.lock behind, and macOS does not reclaim it. Move it aside when its pid is dead.
+clear_stale_lock() {
+  local lock="$OFM_HOME/service.lock" pid
+  [[ -f "$lock" ]] || return 0
+  pid="$(jq -r '.pid // empty' "$lock" 2>/dev/null || true)"
+  [[ -z "$pid" ]] || ! kill -0 "$pid" 2>/dev/null || return 0
+  printf 'ofm: moving stale service.lock aside (pid %s is gone)\n' "${pid:-unknown}" >&2
+  mv -f -- "$lock" "$lock.stale"
+}
+
 start() {
   healthy >/dev/null && return 0
   install
   mkdir -p -- "$OFM_HOME"
+  clear_stale_lock
   # --no-lan keeps inference on loopback. nohup so a closed terminal or T3 restart keeps it up.
   nohup node "$cli" --port "$OFM_PORT" --no-lan >"$log" 2>&1 </dev/null &
   for _ in $(seq 1 40); do
