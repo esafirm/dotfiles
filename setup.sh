@@ -77,7 +77,7 @@ for step in "${steps[@]}"; do
   case "$step" in
     links) printf 'Claude MCP entries and this repo\047s hooks path will be configured in the links step.\n' ;;
     t3) printf 'T3 Code provider settings are written into its user settings file, and its theme is published.\n' ;;
-    tools) printf 'sweep is built from tools/sweep with npm and installed to ~/.local/bin/sweep.\n' ;;
+    tools) printf 'cf is installed globally with npm. sweep is built from tools/sweep with npm and installed to ~/.local/bin/sweep.\n' ;;
   esac
 done
 printf '\nPreview (no changes):\n'

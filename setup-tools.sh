@@ -3,6 +3,16 @@ set -euo pipefail
 source "$(dirname -- "${BASH_SOURCE[0]}")/setup-common.sh"
 [[ $# -eq 0 ]] || { printf 'Use ./setup.sh --only tools for options such as --dry-run.\n' >&2; exit 2; }
 
+# cf is the Cloudflare CLI that the cf-cli skill drives. The package also installs
+# it as `cloudflare`, which Cloud Foundry's own `cf` does not.
+if command -v cloudflare >/dev/null 2>&1; then
+    printf '  Already installed: cf\n'
+elif command -v npm >/dev/null 2>&1; then
+    setup_run npm install -g cf
+else
+    printf 'Skip cf: it needs npm.\n'
+fi
+
 # sweep is TypeScript compiled to one native binary by scriptc, installed to
 # ~/.local/bin/sweep. Building needs Node 24 or later and clang.
 SWEEP="$SETUP_ROOT/tools/sweep"
