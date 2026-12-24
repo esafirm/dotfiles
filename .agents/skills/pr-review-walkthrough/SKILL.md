@@ -2,9 +2,10 @@
 name: pr-review-walkthrough
 description: >
   Formats PR and code reviews so a human can follow them quickly: TL;DR first,
-  then a simple visual with syntax-coloured code and numbered inline comments,
-  then the fix, then everything else. Presentation only. It stacks on top of
-  `ponytail-review`, `code-review-and-quality`, or repo-specific review skills.
+  then a simple interactive visual that steps through syntax-coloured code with
+  numbered inline comments, then the fix, then everything else.
+  Presentation only. It stacks on top of `ponytail-review`,
+  `code-review-and-quality`, or repo-specific review skills.
   Use whenever reviewing a PR, diff, commit, or branch, or when the user asks
   for a review walkthrough or visualization.
 ---
@@ -23,7 +24,8 @@ Always this order. Omit empty sections.
 1. **TL;DR**: what the PR does, the verdict with counts, and the main issue
    with how likely it is. One sentence each.
 2. **Visualization**: what changed, then the commented code of each bug.
-3. **Fix** for each bug, with the smallest code that fixes it.
+3. **Fix** for each bug, with the smallest code that fixes it. The page has it
+   as a tab, and the reply has a copy that is easy to paste.
 4. **Should fix**: numbered on from the bugs, one or two lines each.
 5. **Open PR comments**: table of `File | Comment | Take`.
 6. **Minor**: short bullets.
@@ -78,9 +80,10 @@ ResultListener(results)
 ```
 
 `==` labels the file and gives the line number of the next line of code.
-`// 1.` is a step, and `// 2!` is the failing step in red. Comments are not
-counted as lines. When you leave lines out, write `@@ 610` to jump to line 610.
-A comment must stay on one source line. The page wraps it.
+`// 1.` is a step, `// 2!` is the failing step in red, and `// 2+` is the step
+that fixes it, in green. Comments are not counted as lines. When you
+leave lines out, write `@@ 610` to jump to line 610. A comment must stay on one
+source line. The page wraps it.
 
 In Markdown, use the same layout in a fenced block with its language set, `.`
 instead of `!`, lines within 72 characters, and `// CheckoutViewModel.kt:600` above
@@ -97,13 +100,19 @@ styles and script, so every review looks the same:
 - Simple layout: plain text and thin rules. No KPI cards, uppercase labels, or
   boxes inside boxes.
 - Keep the colours, and give each one a meaning. Red breaks, amber is should
-  fix, blue is changed or minor, green is an approval. Code always has syntax
-  colours.
+  fix, blue is changed or minor, green is the fix or an approval. Code always
+  has syntax colours.
 - Theme variables only, no fixed colours, and no page background.
 - Before and after use everyday words ("Screen closes"), not class names. Mark
   what the PR changes with `changed` and where the bug is with `breaks`. Keep
   the legend under the flow, and drop entries whose colour is not used. Delete
   the section when the flow is the same.
+- Give each bug two blocks, `data-tab="Bug"` and `data-tab="Fix"`. The script
+  adds the switch between them and the buttons that step through the comments.
+- Link the flow to the steps with `data-steps="1:2 1:3"` on a box, meaning steps
+  2 and 3 of bug 1. It lights up when the reader reaches them.
+- Interaction is only for following along. The page must read well with nothing
+  clicked, so never put a finding only behind a click.
 - Should fix, minor items, and PR comments stay in the reply.
 
 Check it with `html_preview` in dark, light, and at width 390, then call

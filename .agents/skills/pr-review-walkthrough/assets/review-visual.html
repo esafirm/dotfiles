@@ -53,8 +53,29 @@
   .walk .no { position: absolute; left: 0; width: calc(var(--gutter) - 14px); text-align: right; color: var(--muted-foreground); user-select: none; }
   .num { flex: none; width: 20px; height: 20px; border-radius: 50%; font-size: 12px; font-weight: 600; line-height: 20px; text-align: center; color: var(--blue); background: color-mix(in oklab, var(--info) 22%, transparent); }
   .fail .num { color: var(--red); background: color-mix(in oklab, var(--destructive) 24%, transparent); }
+  .walk .hl.good { background: color-mix(in oklab, var(--success) 12%, transparent); border-left-color: var(--success); }
+  .good .num { color: var(--green); background: color-mix(in oklab, var(--success) 22%, transparent); }
   .k { color: var(--syn-keyword); } .t { color: var(--syn-type); } .f { color: var(--syn-call); }
   .s { color: var(--syn-string); } .l { color: var(--syn-literal); } .c { color: var(--muted-foreground); }
+
+  /* Controls the script adds above the code */
+  .controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 14px; }
+  .controls + .walk { margin-top: 10px; }
+  .controls button { padding: 4px 11px; border: 1px solid var(--border); border-radius: var(--radius, 8px); background: transparent; color: var(--foreground); font: inherit; font-size: 13px; cursor: pointer; }
+  .controls button:hover:not([aria-disabled="true"]) { background: var(--secondary); }
+  .controls button:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
+  .controls button[aria-disabled="true"] { opacity: .45; cursor: default; }
+  .controls button[aria-pressed="true"] { border-color: var(--info); background: color-mix(in oklab, var(--info) 12%, transparent); }
+  .controls .where { min-width: 78px; text-align: center; color: var(--muted-foreground); font-size: 13px; font-variant-numeric: tabular-nums; }
+  .controls .gap { flex: 1; }
+  .walk > div, .node { transition: opacity .15s, box-shadow .15s; }
+  .walk [data-step] { cursor: pointer; }
+  .walk.stepping > div { opacity: .35; }
+  .walk.stepping > .near { opacity: .7; }
+  .walk.stepping > .now { opacity: 1; }
+  .node.now { box-shadow: 0 0 0 2px var(--info); }
+  .node.breaks.now { box-shadow: 0 0 0 2px var(--destructive); }
+  @media (prefers-reduced-motion: reduce) { .walk > div, .node { transition: none; } }
 
   @media (max-width: 480px) {
     .tldr dl, .flow { grid-template-columns: 1fr; gap: 2px; }
@@ -67,6 +88,7 @@
   //   @@ 610                  skips ahead to that line, shown as a gap
   //   // 1. Text              numbered note, highlights the next line of code
   //   // 4! Text              the same in red, for the step where it breaks
+  //   // 2+ Text              the same in green, for the step that fixes it
   addEventListener("DOMContentLoaded", () => {
     const token = /(\/\/.*)|("(?:\\.|[^"\\])*")|(@\w+|\b\d[\w.]*\b|\b(?:true|false|null)\b)|\b(fun|val|var|class|interface|object|if|else|when|for|in|is|as|return|throw|try|catch|finally|while|this|super|new|void|static|final|suspend|private|internal|public|protected|override|open|abstract|sealed|data|inline|import)\b|\b([A-Z]\w*)|\b([a-z]\w*)(?=\s*(?:\(|\{|<[^>]*>\())/g;
     const names = [null, "c", "s", "l", "k", "t", "f"];
@@ -90,19 +112,25 @@
       pre.textContent = "";
       let mark = "";
       let no = 0;
+      let step = "";
+      let part = 0;
       const top = Math.max(0, ...lines.map((l) => +(l.match(/^(?:== .*:|@@ )(\d+)$/)?.[1] ?? 0)));
       if (top) pre.style.setProperty("--gutter", `${String(top + lines.length).length * 7.53 + 26}px`);
       for (const [i, line] of lines.entries()) {
         const code = line.trimStart();
-        const note = code.match(/^\/\/ (\d+)([.!]) (.*)/);
+        const note = code.match(/^\/\/ (\d+)([.!+]) (.*)/);
         const file = code.match(/^== (.*)/);
         const jump = code.match(/^(?:== .*:|@@ )(\d+)$/);
         if (jump) no = +jump[1];
         else if (file) no = 0;
-        if (code.startsWith("@@ ")) { add(pre, "div", "c", "⋯"); continue; }
-        if (note) mark = note[2] === "!" ? "hl fail" : "hl";
+        if (code.startsWith("@@ ")) { add(pre, "div", "c", "⋯").dataset.file = part; continue; }
+        if (note) mark = { ".": "hl", "!": "hl fail", "+": "hl good" }[note[2]];
+        if (note) step = note[1];
+        if (file) part++;
         const row = add(pre, "div", note ? `note ${mark}` : file ? "file" : code ? mark : "", file?.[1].replace(/:\d+$/, ""));
         row.style.setProperty("--indent", line.length - code.length);
+        row.dataset.file = part;
+        if (mark && (note || code)) row.dataset.step = step;
         if (note) { add(row, "span", "num", note[1]); add(row, "span", "", note[3]); }
         else if (!file) {
           if (no && (code || !lines[i + 1]?.startsWith("== "))) add(row, "span", "no", String(no++));
@@ -111,6 +139,61 @@
         }
       }
     }
+    // Step through each bug, and switch between its walks (data-tab="Bug", data-tab="Fix").
+    // A flow box with data-steps="1:2 1:3" lights up on steps 2 and 3 of bug 1.
+    const sections = [...document.querySelectorAll("section")].filter((s) => s.querySelector("pre.walk"));
+    sections.forEach((section, index) => {
+      const walks = [...section.querySelectorAll("pre.walk")];
+      const bar = document.createElement("div");
+      bar.className = "controls";
+      walks[0].before(bar);
+      const button = (text, action) => {
+        const el = add(bar, "button", "", text);
+        el.type = "button";
+        el.addEventListener("click", action);
+        return el;
+      };
+      let open = 0;
+      let step = 0; // 0 shows everything
+      const last = () => Math.max(0, ...[...walks[open].querySelectorAll(".note")].map((n) => +n.dataset.step));
+      const go = (tab, to) => {
+        open = tab;
+        step = Math.min(Math.max(to, 0), last());
+        walks.forEach((walk, i) => {
+          walk.hidden = i !== open;
+          walk.classList.toggle("stepping", step > 0);
+          const file = walk.querySelector(`[data-step="${step}"]`)?.dataset.file;
+          for (const row of walk.children) {
+            row.classList.toggle("now", +row.dataset.step === step);
+            row.classList.toggle("near", row.dataset.file === file);
+          }
+        });
+        for (const node of document.querySelectorAll("[data-steps]")) {
+          node.classList.toggle("now", open === 0 && node.dataset.steps.split(" ").includes(`${index + 1}:${step}`));
+        }
+        tabs.forEach((tab, i) => tab.setAttribute("aria-pressed", i === open));
+        where.textContent = step ? `Step ${step} of ${last()}` : `${last()} steps`;
+        // aria-disabled keeps keyboard focus, so the arrow keys still work at both ends.
+        back.ariaDisabled = all.ariaDisabled = String(step === 0);
+        next.ariaDisabled = String(step === last());
+      };
+      const tabs = walks.length > 1 ? walks.map((walk, i) => button(walk.dataset.tab, () => go(i, 0))) : [];
+      if (tabs.length) add(bar, "span", "gap");
+      const back = button("Back", () => go(open, step - 1));
+      const where = add(bar, "span", "where");
+      where.setAttribute("aria-live", "polite");
+      const next = button("Next", () => go(open, step + 1));
+      const all = button("All", () => go(open, 0));
+      bar.addEventListener("keydown", (e) => {
+        const move = { ArrowLeft: -1, ArrowRight: 1 }[e.key];
+        if (move) { e.preventDefault(); go(open, step + move); }
+      });
+      walks.forEach((walk, i) => walk.addEventListener("click", (e) => {
+        const to = e.target.closest("[data-step]")?.dataset.step;
+        if (to && !String(getSelection())) go(i, +to === step ? 0 : +to);
+      }));
+      go(0, 0);
+    });
   });
 </script>
 </head>
@@ -133,7 +216,7 @@
     <span class="muted">Before</span>
     <div class="path"><span class="node">A</span><span class="arrow">→</span><span class="node">B</span></div>
     <span class="muted">After</span>
-    <div class="path"><span class="node">A</span><span class="arrow">→</span><span class="node changed">C</span><span class="arrow">→</span><span class="node breaks">D</span></div>
+    <div class="path"><span class="node">A</span><span class="arrow">→</span><span class="node changed" data-steps="1:1">C</span><span class="arrow">→</span><span class="node breaks" data-steps="1:2">D</span></div>
   </div>
   <div class="legend">
     <span><span class="node"></span>Same as before</span>
@@ -142,11 +225,11 @@
   </div>
 </section>
 
-<!-- 3. One section per bug. The fix goes in the reply, right below this page. -->
+<!-- 3. One section per bug. The Fix walk has no line numbers, since it is proposed code. -->
 <section>
   <h2>Bug 1: short name</h2>
   <p class="muted">When it happens, in one sentence.</p>
-<pre class="walk">
+<pre class="walk" data-tab="Bug">
 == First.kt:12
 // 1. What runs.
 theLine(ofCode)
@@ -155,6 +238,13 @@ theLine(ofCode)
 fun example() {
     // 2! Where it breaks, and the result.
     theNextLine("text")
+}
+</pre>
+<pre class="walk" data-tab="Fix">
+== Second.kt
+fun example() {
+    // 1+ Why it no longer breaks.
+    theFixedLine("text")
 }
 </pre>
 </section>
