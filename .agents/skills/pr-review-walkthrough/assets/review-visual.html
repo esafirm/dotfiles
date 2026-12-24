@@ -1,0 +1,163 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>PR review</title>
+<style>
+  /* Simple layout, meaningful colour. Theme colours are mixed toward the text colour so they stay
+     readable in light mode. Red means it breaks, amber means should fix, blue means changed or minor. */
+  :root {
+    --red: color-mix(in oklab, var(--destructive) 78%, var(--foreground));
+    --amber: color-mix(in oklab, var(--chart-3) 72%, var(--foreground));
+    --green: color-mix(in oklab, var(--success) 65%, var(--foreground));
+    --blue: color-mix(in oklab, var(--info) 72%, var(--foreground));
+    --syn-keyword: color-mix(in oklab, var(--chart-4) 85%, var(--foreground));
+    --syn-type: color-mix(in oklab, var(--chart-2) 72%, var(--foreground));
+    --syn-call: var(--blue);
+    --syn-string: color-mix(in oklab, var(--chart-6) 65%, var(--foreground));
+    --syn-literal: var(--amber);
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { font-family: var(--font-sans, system-ui, sans-serif); font-size: 14px; line-height: 1.55; color: var(--foreground); }
+  section + section { margin-top: 24px; padding-top: 24px; border-top: 1px solid var(--border); }
+  h2 { font-size: 15px; font-weight: 600; margin-bottom: 8px; }
+  code, pre { font-family: var(--font-mono, ui-monospace, monospace); font-size: 12.5px; }
+  p code, dd code { color: var(--syn-type); }
+  .muted { color: var(--muted-foreground); }
+  .red { color: var(--red); } .amber { color: var(--amber); } .green { color: var(--green); } .blue { color: var(--blue); }
+
+  /* TL;DR */
+  .tldr dl { display: grid; grid-template-columns: 96px minmax(0, 1fr); gap: 6px 16px; }
+  .tldr dt { color: var(--muted-foreground); }
+  .tldr b { font-weight: 600; }
+
+  /* Before and after */
+  .flow { display: grid; grid-template-columns: 64px minmax(0, 1fr); gap: 10px 16px; align-items: center; }
+  .path { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; }
+  .node { padding: 5px 10px; border: 1px solid var(--border); border-radius: var(--radius, 8px); }
+  .node.changed { border-color: color-mix(in oklab, var(--info) 45%, transparent); background: color-mix(in oklab, var(--info) 10%, transparent); }
+  .node.breaks { border-color: color-mix(in oklab, var(--destructive) 45%, transparent); background: color-mix(in oklab, var(--destructive) 10%, transparent); }
+  .arrow { color: var(--muted-foreground); }
+  .legend { display: flex; flex-wrap: wrap; gap: 4px 16px; margin-top: 14px; color: var(--muted-foreground); font-size: 12.5px; }
+  .legend .node { display: inline-block; width: 12px; height: 12px; margin-right: 6px; padding: 0; border-radius: 3px; vertical-align: -1px; }
+  .legend .node:not(.changed, .breaks) { border-color: var(--muted-foreground); }
+
+  /* Code with numbered comments. The script below fills it from plain text. */
+  .walk { margin-top: 14px; padding: 6px 0 12px; border-radius: var(--radius, 8px); background: var(--code-background); overflow: hidden; line-height: 1.65; }
+  .walk > div { position: relative; padding: 0 14px 0 calc(var(--gutter, 14px) + var(--indent, 0) * 7.53px); border-left: 3px solid transparent; white-space: pre-wrap; overflow-wrap: anywhere; min-height: 8px; }
+  .walk .file { margin-top: 8px; color: var(--muted-foreground); font-size: 11.5px; }
+  .walk .hl { background: color-mix(in oklab, var(--info) 11%, transparent); border-left-color: var(--info); }
+  .walk .hl.fail { background: color-mix(in oklab, var(--destructive) 13%, transparent); border-left-color: var(--destructive); }
+  .walk .note { display: flex; gap: 8px; padding-top: 6px; padding-bottom: 3px; font-family: var(--font-sans, system-ui, sans-serif); font-size: 13.5px; line-height: 1.5; }
+  .walk .no { position: absolute; left: 0; width: calc(var(--gutter) - 14px); text-align: right; color: var(--muted-foreground); user-select: none; }
+  .num { flex: none; width: 20px; height: 20px; border-radius: 50%; font-size: 12px; font-weight: 600; line-height: 20px; text-align: center; color: var(--blue); background: color-mix(in oklab, var(--info) 22%, transparent); }
+  .fail .num { color: var(--red); background: color-mix(in oklab, var(--destructive) 24%, transparent); }
+  .k { color: var(--syn-keyword); } .t { color: var(--syn-type); } .f { color: var(--syn-call); }
+  .s { color: var(--syn-string); } .l { color: var(--syn-literal); } .c { color: var(--muted-foreground); }
+
+  @media (max-width: 480px) {
+    .tldr dl, .flow { grid-template-columns: 1fr; gap: 2px; }
+    .tldr dd, .path { margin-bottom: 10px; }
+  }
+</style>
+<script>
+  // Input is plain Kotlin or Java inside <pre class="walk">, with < and & escaped:
+  //   == CheckoutViewModel.kt:596 file label, and the real line number of the next line of code
+  //   @@ 610                  skips ahead to that line, shown as a gap
+  //   // 1. Text              numbered note, highlights the next line of code
+  //   // 4! Text              the same in red, for the step where it breaks
+  addEventListener("DOMContentLoaded", () => {
+    const token = /(\/\/.*)|("(?:\\.|[^"\\])*")|(@\w+|\b\d[\w.]*\b|\b(?:true|false|null)\b)|\b(fun|val|var|class|interface|object|if|else|when|for|in|is|as|return|throw|try|catch|finally|while|this|super|new|void|static|final|suspend|private|internal|public|protected|override|open|abstract|sealed|data|inline|import)\b|\b([A-Z]\w*)|\b([a-z]\w*)(?=\s*(?:\(|\{|<[^>]*>\())/g;
+    const names = [null, "c", "s", "l", "k", "t", "f"];
+    const add = (parent, tag, cls, text) => {
+      const el = parent.appendChild(document.createElement(tag));
+      if (cls) el.className = cls;
+      if (text) el.textContent = text;
+      return el;
+    };
+    const paint = (row, code) => {
+      let at = 0;
+      for (const m of code.matchAll(token)) {
+        row.append(code.slice(at, m.index));
+        add(row, "span", names[m.findIndex((g, i) => i && g !== undefined)], m[0]);
+        at = m.index + m[0].length;
+      }
+      row.append(code.slice(at));
+    };
+    for (const pre of document.querySelectorAll("pre.walk")) {
+      const lines = pre.textContent.replace(/^\n|\s+$/g, "").split("\n");
+      pre.textContent = "";
+      let mark = "";
+      let no = 0;
+      const top = Math.max(0, ...lines.map((l) => +(l.match(/^(?:== .*:|@@ )(\d+)$/)?.[1] ?? 0)));
+      if (top) pre.style.setProperty("--gutter", `${String(top + lines.length).length * 7.53 + 26}px`);
+      for (const [i, line] of lines.entries()) {
+        const code = line.trimStart();
+        const note = code.match(/^\/\/ (\d+)([.!]) (.*)/);
+        const file = code.match(/^== (.*)/);
+        const jump = code.match(/^(?:== .*:|@@ )(\d+)$/);
+        if (jump) no = +jump[1];
+        else if (file) no = 0;
+        if (code.startsWith("@@ ")) { add(pre, "div", "c", "⋯"); continue; }
+        if (note) mark = note[2] === "!" ? "hl fail" : "hl";
+        const row = add(pre, "div", note ? `note ${mark}` : file ? "file" : code ? mark : "", file?.[1].replace(/:\d+$/, ""));
+        row.style.setProperty("--indent", line.length - code.length);
+        if (note) { add(row, "span", "num", note[1]); add(row, "span", "", note[3]); }
+        else if (!file) {
+          if (no && (code || !lines[i + 1]?.startsWith("== "))) add(row, "span", "no", String(no++));
+          paint(row, code);
+          if (code) mark = "";
+        }
+      }
+    }
+  });
+</script>
+</head>
+<body>
+
+<!-- 1. TL;DR. Always first. For an approval use class="green". -->
+<section class="tldr">
+  <h2>TL;DR</h2>
+  <dl>
+    <dt>What it does</dt><dd>One plain sentence.</dd>
+    <dt>Verdict</dt><dd><b class="red">Request changes</b>: <span class="red">1 bug</span>, <span class="amber">2 should fix</span>, <span class="blue">1 minor</span></dd>
+    <dt>Main issue</dt><dd>What the user sees go wrong, and how likely it is.</dd>
+  </dl>
+</section>
+
+<!-- 2. What changed. Delete when control flow is the same. -->
+<section>
+  <h2>What changed</h2>
+  <div class="flow">
+    <span class="muted">Before</span>
+    <div class="path"><span class="node">A</span><span class="arrow">→</span><span class="node">B</span></div>
+    <span class="muted">After</span>
+    <div class="path"><span class="node">A</span><span class="arrow">→</span><span class="node changed">C</span><span class="arrow">→</span><span class="node breaks">D</span></div>
+  </div>
+  <div class="legend">
+    <span><span class="node"></span>Same as before</span>
+    <span><span class="node changed"></span>Changed in this PR</span>
+    <span><span class="node breaks"></span>Changed, and where bug 1 happens</span>
+  </div>
+</section>
+
+<!-- 3. One section per bug. The fix goes in the reply, right below this page. -->
+<section>
+  <h2>Bug 1: short name</h2>
+  <p class="muted">When it happens, in one sentence.</p>
+<pre class="walk">
+== First.kt:12
+// 1. What runs.
+theLine(ofCode)
+
+== Second.kt:98
+fun example() {
+    // 2! Where it breaks, and the result.
+    theNextLine("text")
+}
+</pre>
+</section>
+
+</body>
+</html>
