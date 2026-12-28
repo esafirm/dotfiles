@@ -37,6 +37,7 @@ const HINTS: [RegExp, string][] = [
   [/\/\.gradle\/configuration-cache$/, "rebuilt on demand, sweep"],
   [/\/\.gradle$/, "project Gradle state, rebuilt on demand"],
   [/\/build$/, "build output, sweep (or --builds when recent)"],
+  [/\/\.(next|nuxt|output|svelte-kit|turbo)$/, "web build output, sweep (or --builds when recent)"],
   [/\/node_modules$/, "reinstall with the package manager"],
   [/^~\/\.android\/avd\/gradle-managed$/, "Gradle recreates these"],
   [/^~\/\.android\/avd\/[^/]+\.avd$/, "emulator disk, remove in Device Manager if unused"],
@@ -47,6 +48,11 @@ const HINTS: [RegExp, string][] = [
   [/^~\/Library\/Developer\/Xcode\/DerivedData$/, "sweep"],
   [/^~\/Library\/Developer\/CoreSimulator/, "simulators, xcrun simctl delete unavailable"],
   [/^~\/\.npm$/, "npm cache, sweep"],
+  [/^~\/\.npm\/_npx$/, "packages npx ran, sweep"],
+  [/^~\/Library\/pnpm(\/store)?$/, "pnpm store prune"],
+  [/^~\/\.cache\/uv$/, "uv cache prune"],
+  [/^~\/\.codex\/(archived_)?sessions$/, "transcripts, sweep lists old ones"],
+  [/^~\/\.claude[^/]*\/projects$/, "transcripts, sweep lists old ones"],
   [/^~\/\.Trash$/, "empty it, or sweep"],
 ]
 

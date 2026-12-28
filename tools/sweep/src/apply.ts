@@ -44,7 +44,8 @@ export async function applyItem(item: Item): Promise<boolean> {
     case "trash":
       return trash(action.path)
     case "old_files": {
-      const { code } = await run("find", [action.dir, "-type", "f", "!", "-newer", action.marker, "-exec", "rm", "-f", "{}", "+"])
+      const name = action.name === undefined ? [] : ["-name", action.name]
+      const { code } = await run("find", [action.dir, "-type", "f", ...name, "!", "-newer", action.marker, "-exec", "rm", "-f", "{}", "+"])
       return code === 0
     }
     case "rm_list": {

@@ -65,13 +65,15 @@ export async function reportClean(options: CleanOptions, apply: boolean) {
   console.log(`${paint.bold("sweep")}  ${paint.dim(`· ${mode} · older than ${options.days}d${space}`)}`)
   await scanClean(store, options)
 
-  const safe: Item[] = store.items.filter((item) => item.kind === "del")
+  const wanted = (item: Item) => options.only.length === 0 || options.only.some((text) => item.label.includes(text) || item.detail.includes(text))
+  const safe: Item[] = store.items.filter((item) => item.kind === "del" && wanted(item))
   const total = safe.reduce((sum, item) => sum + item.kb, 0)
   console.log("")
   if (safe.length === 0) {
-    console.log(paint.bold("nothing sweep can reclaim on its own"))
+    console.log(paint.bold(options.only.length > 0 ? "no removable row matches --only" : "nothing sweep can reclaim on its own"))
   } else {
-    console.log(`${paint.bold(paint.green(fmtKb(total)))} reclaimable in ${safe.length} items`)
+    console.log(`${paint.bold(paint.green(fmtKb(total)))} reclaimable in ${safe.length} items${options.only.length > 0 ? " matching --only" : ""}`)
+    if (options.only.length > 0) for (const item of safe) console.log(`  ${fmtKb(item.kb).padStart(6)}  ${item.detail}`)
   }
   if (!options.builds && !options.all) {
     console.log(paint.dim("recent build output is kept, --builds includes it"))

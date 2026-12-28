@@ -215,6 +215,19 @@ export async function kb(path: string): Promise<number> {
   return parseInt(out, 10) || 0
 }
 
+/** Disk usage in KB of each path. */
+export async function kbEach(paths: readonly string[]): Promise<Map<string, number>> {
+  const sizes = new Map<string, number>()
+  for (let i = 0; i < paths.length; i += 400) {
+    const { out } = await run("du", ["-sk", ...paths.slice(i, i + 400)])
+    for (const row of lines(out)) {
+      const tab = row.indexOf("\t")
+      sizes.set(row.slice(tab + 1), parseInt(row, 10) || 0)
+    }
+  }
+  return sizes
+}
+
 /** Total disk usage of several paths in KB: du in batches, 8 at a time. */
 export async function kbMany(paths: readonly string[]): Promise<number> {
   const batches: string[][] = []

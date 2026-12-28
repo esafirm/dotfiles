@@ -6,8 +6,8 @@ export type Kind = "del" | "keep" | "cmd" | "note"
 export type Action =
   | { type: "rm"; path: string }
   | { type: "trash"; path: string }
-  // files under dir untouched since the marker
-  | { type: "old_files"; dir: string; marker: string }
+  // files under dir untouched since the marker, only those matching name when given
+  | { type: "old_files"; dir: string; marker: string; name?: string }
   // each path is checked again for activity before it goes
   | { type: "rm_list"; paths: string[]; marker: string }
   | { type: "installers"; dir: string; marker: string }

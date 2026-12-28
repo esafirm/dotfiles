@@ -19,6 +19,7 @@ import {
   isLink,
   isSocket,
   kb,
+  kbEach,
   kbMany,
   kbWide,
   lines,
@@ -47,6 +48,10 @@ export interface CleanOptions {
   bcDays: number
   downloads: boolean
   containers: boolean
+  /** Agent session temp idle for this many hours starts picked. */
+  sessionHours: number
+  /** Report and apply only touch rows whose label or path contains one of these. */
+  only: string[]
   roots: string[]
 }
 
@@ -60,12 +65,22 @@ export function defaultCleanOptions(): CleanOptions {
     bcDays: 0,
     downloads: false,
     containers: false,
-    roots: [`${HOME}/Documents/bandlab`, `${HOME}/Documents/oss`, `${HOME}/AndroidStudioProjects`],
+    sessionHours: 24,
+    only: [],
+    roots: [`${HOME}/Documents/bandlab`, `${HOME}/Documents/oss`, `${HOME}/Documents/nolambda`, `${HOME}/AndroidStudioProjects`],
   }
   return options
 }
 
 const TEMP_HOURS = 4
+
+// a session temp folder this big (in KB) gets its own row
+const BIG_SESSION = parseInt(process.env["SWEEP_BIG_SESSION_KB"] ?? "", 10) || 512000
+
+const WEB_BUILDS = [".next", ".nuxt", ".output", ".svelte-kit", ".turbo"]
+
+// a build folder with one of these holds something no build brings back
+const SECRETS = ["*.session", "*.jks", "*.keystore", "*.p8", "*.p12", "*.pem", ".env", ".env.*"]
 
 interface WorktreeRow {
   removable: boolean
@@ -95,7 +110,7 @@ export async function scanClean(store: Store, options: CleanOptions) {
   const M = marker("marker", options.all ? now : daysAgo(options.days))
   const WT = marker("wt-marker", daysAgo(options.wtDays))
   const TEMP = marker("temp-marker", now - TEMP_HOURS * 3600000)
-  const SESSION = marker("session-marker", now - 24 * 3600000)
+  const SESSION = marker("session-marker", now - options.sessionHours * 3600000)
   const BUILD = options.builds ? marker("build-marker", now) : M
   let BC = BUILD
   if (options.buildCache && !options.builds) {
@@ -187,6 +202,9 @@ export async function scanClean(store: Store, options: CleanOptions) {
     })
   }
 
+  // ~/.claude and any other profile next to it, like ~/.claude-work
+  const claudeHomes = children(HOME, (name) => name === ".claude" || name.startsWith(".claude-")).filter(isDir)
+
   // every path a process has open or runs in, for the idle checks
   let openPaths: string[] = []
 
@@ -234,14 +252,7 @@ export async function scanClean(store: Store, options: CleanOptions) {
       paths: string[]
       size: number
     }
-    const sizes = new Map<string, number>()
-    for (let i = 0; i < idle.length; i += 400) {
-      const { out } = await run("du", ["-sk", ...idle.slice(i, i + 400)])
-      for (const row of lines(out)) {
-        const tab = row.indexOf("\t")
-        sizes.set(row.slice(tab + 1), parseInt(row, 10) || 0)
-      }
-    }
+    const sizes = await kbEach(idle)
     const totals = new Map<string, number>()
     const keyOf = (path: string) => base(path).replace(/[0-9].*/, "")
     for (const path of idle) {
@@ -292,32 +303,76 @@ export async function scanClean(store: Store, options: CleanOptions) {
   }
 
   // Claude Code keeps each session's scratchpad in /private/tmp/claude-UID/PROJECT/SESSION.
-  // Sessions idle for a day that no process has open can go, one row per project.
+  // Sessions idle for a day (--sessions=N: N hours) that no process has open can go.
+  // Ones idle for 4 hours are kept rows you can still pick. Big ones get their own
+  // row, the rest one per project. A recent transcript means the session is in use.
   const scanAgentTmp = async () => {
     const uid = (await run("id", ["-u"])).out.trim()
     const root = realOr(process.env["SWEEP_AGENT_TMP"] || `/private/tmp/claude-${uid}`)
     if (root === "") return
     const cands: string[] = []
+    const usedAt = new Map<string, number>()
     for (const project of children(root, visible)) {
       for (const s of children(project, visible)) {
-        if (isDir(s) && !oddName(s) && mtime(s) <= SESSION.ms) cands.push(s)
+        if (!isDir(s) || oddName(s)) continue
+        let used = mtime(s)
+        for (const home of claudeHomes) used = Math.max(used, mtime(`${home}/projects/${base(project)}/${base(s)}.jsonl`))
+        cands.push(s)
+        usedAt.set(s, used)
       }
     }
-    if (cands.length === 0) return
-    const idle = await idleFilter(cands, SESSION, root, 2)
-    const byProject = new Map<string, string[]>()
-    for (const s of idle) {
-      const project = base(parent(s))
-      const list = byProject.get(project) ?? []
-      list.push(s)
-      byProject.set(project, list)
+    const idleSince = async (m: Marker, list: string[]): Promise<string[]> => {
+      const old = list.filter((s) => (usedAt.get(s) ?? 0) <= m.ms)
+      return idleFilter(old, m, root, 2)
     }
+    const picked = await idleSince(SESSION, cands)
+    const recent = SESSION.ms < TEMP.ms ? await idleSince(TEMP, cands.filter((s) => !picked.includes(s))) : []
+    const sizes = await kbEach([...picked, ...recent])
     const dashed = HOME.replace(/[/.]/g, "-")
-    for (const [project, list] of byProject) {
-      const size = await kbMany(list)
+    const rows = (list: string[], add: (size: number, label: string, count: string, paths: string[], detail: string) => void) => {
+      const byProject = new Map<string, string[]>()
+      for (const s of list) {
+        const project = base(parent(s))
+        const name = project.startsWith(dashed + "-") ? project.slice(dashed.length + 1) : project
+        const size = sizes.get(s) ?? 0
+        if (size >= BIG_SESSION) {
+          add(size, `claude tmp ${name} ${base(s).slice(0, 8)}`, "1 session", [s], s)
+          continue
+        }
+        const group = byProject.get(name) ?? []
+        group.push(s)
+        byProject.set(name, group)
+      }
+      for (const [name, group] of byProject) {
+        const size = group.reduce((sum, s) => sum + (sizes.get(s) ?? 0), 0)
+        if (size >= 10240) add(size, `claude tmp ${name}`, `${group.length} sessions`, group, parent(group[0]!))
+      }
+    }
+    rows(picked, (size, label, count, paths, detail) => {
+      plan(size, label, `${count}, idle ${options.sessionHours}h`, { type: "rm_list", paths, marker: SESSION.path }, detail)
+    })
+    rows(recent, (size, label, count, paths, detail) => {
+      keep(size, label, `${count}, used in the last ${options.sessionHours}h`, detail, {
+        action: { type: "rm_list", paths, marker: TEMP.path },
+        warning: "a session you resume loses its scratch files",
+      })
+    })
+  }
+
+  // Transcripts are the only copy of a session, so they are never picked for you.
+  const scanTranscripts = async () => {
+    // --all must not reach the transcripts of running sessions
+    const old = marker("transcript-marker", daysAgo(Math.max(1, options.days)))
+    const dirs = [`${HOME}/.codex/sessions`, `${HOME}/.codex/archived_sessions`, ...claudeHomes.map((home) => `${home}/projects`)]
+    for (const dir of dirs.filter(isDir)) {
+      const { out } = await run("find", [dir, "-type", "f", "-name", "*.jsonl", "!", "-newer", old.path, "-exec", "du", "-sk", "{}", "+"])
+      const files = lines(out)
+      const size = files.reduce((sum, row) => sum + (parseInt(row, 10) || 0), 0)
       if (size < 10240) continue
-      const name = project.startsWith(dashed + "-") ? project.slice(dashed.length + 1) : project
-      plan(size, `claude tmp ${name}`, `${list.length} sessions, idle 1d`, { type: "rm_list", paths: list, marker: SESSION.path }, `${root}/${project}`)
+      keep(size, `${tilde(dir)} transcripts`, `${files.length} files older than ${Math.max(1, options.days)}d`, dir, {
+        action: { type: "old_files", dir, marker: old.path, name: "*.jsonl" },
+        warning: "those sessions can no longer be resumed or searched",
+      })
     }
   }
 
@@ -501,7 +556,7 @@ export async function scanClean(store: Store, options: CleanOptions) {
   section("gradle")
   // One find per root fills the lists the gradle, project and android scans
   // read. Files: build scripts, catalogs, properties and convention plugins.
-  // Dirs: build and .gradle up to depth 4, build dirs under src/ left out.
+  // Dirs: build, .gradle and web build output up to depth 4, build dirs under src/ left out.
   const projFiles: string[] = []
   const projDirs: string[] = []
   const walks = [
@@ -512,7 +567,7 @@ export async function scanClean(store: Store, options: CleanOptions) {
     const args = [
       walk.root, "-mindepth", "1", "-maxdepth", String(walk.depth),
       "(", "-name", "node_modules", "-o", "-name", ".git", "-o", "-name", "Pods", ")", "-prune",
-      "-o", "-type", "d", "(", "-name", "build", "-o", "-name", ".gradle", ")", "-prune", "-print",
+      "-o", "-type", "d", "(", "-name", "build", "-o", "-name", ".gradle", ...WEB_BUILDS.flatMap((name) => ["-o", "-name", name]), ")", "-prune", "-print",
       "-o", "-type", "f", "(", "-name", "*.gradle", "-o", "-name", "*.gradle.kts", "-o", "-name", "*.toml",
       "-o", "-name", "*.properties", "-o", "-path", "*/buildSrc/*.kt", "-o", "-path", "*/build-logic/*.kt", ")", "-print",
     ]
@@ -524,7 +579,7 @@ export async function scanClean(store: Store, options: CleanOptions) {
       const rel = path.slice(walk.root.length + 1)
       const parts = rel.split("/")
       const name = parts[parts.length - 1]
-      if (name === "build" || name === ".gradle") {
+      if (name === "build" || name === ".gradle" || WEB_BUILDS.includes(name!)) {
         if (parts.length <= 4 && !(name === "build" && /(^|\/)src\//.test(rel))) projDirs.push(path)
       } else {
         projFiles.push(path)
@@ -636,6 +691,8 @@ export async function scanClean(store: Store, options: CleanOptions) {
     path: string
     size: number
     reason: string
+    /** A login or key inside, so the folder stays. */
+    secret: string
   }
   const projectRows = await ordered(projDirs, 6, async (d): Promise<Found[]> => {
     const found: Found[] = []
@@ -643,7 +700,7 @@ export async function scanClean(store: Store, options: CleanOptions) {
       for (const sub of children(d, (name) => name === "configuration-cache" || digits(name))) {
         if (!isDir(sub) || referenced.has(base(sub)) || !(await staleBuild(sub))) continue
         const size = await kb(sub)
-        if (size >= 10240) found.push({ path: sub, size, reason: "project cache" })
+        if (size >= 10240) found.push({ path: sub, size, reason: "project cache", secret: "" })
       }
       return found
     }
@@ -652,13 +709,22 @@ export async function scanClean(store: Store, options: CleanOptions) {
     // never delete a checkout, even one named build
     if (exists(`${d}/.git`)) return found
     if ((await run("find", [d, "-maxdepth", "2", "-name", ".git", "-print", "-quit"])).out !== "") return found
+    // nor one with files git tracks
+    if ((await run("git", ["-C", parent(d), "ls-files", "--", base(d)])).out !== "") return found
+    const web = WEB_BUILDS.includes(base(d))
+    // a dev server is running on it
+    if (web && openPaths.some((path) => path.startsWith(d + "/"))) return found
     const size = await kb(d)
-    if (size >= 10240) found.push({ path: d, size, reason: "build output" })
+    if (size < 10240) return found
+    const secrets = SECRETS.flatMap((name, i) => (i === 0 ? ["-name", name] : ["-o", "-name", name]))
+    const secret = lines((await run("find", [d, "-maxdepth", "3", "-type", "f", "(", ...secrets, ")", "-print", "-quit"])).out)[0]
+    found.push({ path: d, size, reason: web ? "web build output" : "build output", secret: secret === undefined ? "" : base(secret) })
     return found
   })
   for (const rows of projectRows) {
     for (const row of rows ?? []) {
-      plan(row.size, tilde(row.path), row.reason, { type: "rm", path: row.path }, row.path)
+      if (row.secret !== "") keep(row.size, tilde(row.path), `holds ${row.secret}, check by hand`, row.path)
+      else plan(row.size, tilde(row.path), row.reason, { type: "rm", path: row.path }, row.path)
     }
   }
 
@@ -691,6 +757,14 @@ export async function scanClean(store: Store, options: CleanOptions) {
   }
   await report(`${HOME}/Library/Developer/CoreSimulator/Caches`, "CoreSimulator caches")
   await report(`${HOME}/.npm/_cacache`, "npm cache")
+  // one folder per package npx ever ran, npx downloads a missing one again
+  const npx = realOr(`${HOME}/.npm/_npx`)
+  const npxDirs = npx === "" ? [] : children(npx, visible).filter((d) => isDir(d) && mtime(d) <= M.ms)
+  if (npxDirs.length > 0) {
+    const idle = await idleFilter(npxDirs, M, npx, 1)
+    const size = await kbMany(idle)
+    if (size >= 1024) plan(size, "npx packages", `${idle.length} untouched ${options.days}d`, { type: "rm_list", paths: idle, marker: M.path }, npx)
+  }
   await report(`${HOME}/.bun/install/cache`, "bun install cache")
   await report(`${HOME}/go/pkg/mod/cache/download`, "go module downloads")
   await report(`${HOME}/.cargo/registry/cache`, "cargo registry cache")
@@ -720,6 +794,7 @@ export async function scanClean(store: Store, options: CleanOptions) {
     }
   }
   await sweepCacheRoot(`${HOME}/.t3/caches`, "t3 cache", rebuilt)
+  await scanTranscripts()
   await reportFiles(`${HOME}/.local/share/opencode/log`, "opencode logs")
   const ocSnapshots = `${HOME}/.local/share/opencode/snapshot`
   if (isDir(ocSnapshots)) {
@@ -758,6 +833,13 @@ export async function scanClean(store: Store, options: CleanOptions) {
   if (isDir(`${HOME}/Library/Caches/Homebrew`)) {
     cmd(await kb(`${HOME}/Library/Caches/Homebrew`), "homebrew downloads", "brew cleanup --prune=all -s", ["brew", "cleanup", "--prune=all", "-s"])
   }
+  // these stores drop only what nothing uses, so they show no size
+  if (isDir(`${HOME}/Library/pnpm/store`) && (await run("pnpm", ["--version"])).code === 0) {
+    cmd(0, "pnpm packages no project uses", "pnpm store prune", ["pnpm", "store", "prune"])
+  }
+  if (isDir(`${HOME}/.cache/uv`) && (await run("uv", ["--version"])).code === 0) {
+    cmd(0, "unused uv cache entries", "uv cache prune", ["uv", "cache", "prune"])
+  }
   const heavy = [".cache/huggingface", ".cache/whisper", ".cache/torch", ".cache/lm-studio", ".ollama/models", "Library/Caches/ms-playwright", "Library/Caches/puppeteer"]
   for (const rel of heavy) {
     const d = `${HOME}/${rel}`
@@ -782,6 +864,13 @@ export async function scanClean(store: Store, options: CleanOptions) {
   const sims = lines((await run("xcrun", ["simctl", "list", "devices", "unavailable"])).out).filter((line) => line.startsWith("    ")).length
   if (sims > 0) {
     cmd(0, `unavailable simulators (${sims})`, "xcrun simctl delete unavailable", ["xcrun", "simctl", "delete", "unavailable"])
+  }
+  for (const line of lines((await run("xcrun", ["simctl", "list", "devices", "available"])).out)) {
+    const match = /^\s+(.+) \(([0-9A-F-]{36})\) \(Shutdown\)/.exec(line)
+    if (!match) continue
+    const size = await kb(`${HOME}/Library/Developer/CoreSimulator/Devices/${match[2]!}`)
+    if (size < 512000) continue
+    cmd(size, `simulator ${match[1]!}, apps and data`, `xcrun simctl erase ${match[2]!}`, ["xcrun", "simctl", "erase", match[2]!])
   }
   if (isDir("/Library/Caches")) {
     const size = await kb("/Library/Caches")

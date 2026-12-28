@@ -1,15 +1,19 @@
 // The plain output: --dry-run, --apply and option errors, against a fake HOME.
 import assert from "node:assert/strict"
 import { execFileSync, spawnSync } from "node:child_process"
-import { existsSync, mkdtempSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
-import { test } from "node:test"
+import { after, test } from "node:test"
 
 const here = new URL(".", import.meta.url).pathname
 const main = `${here}../src/main.ts`
 
+const homes: string[] = []
+after(() => homes.forEach((home) => rmSync(home, { recursive: true, force: true })))
+
 function fakeHome(): string {
   const home = mkdtempSync(`${tmpdir()}/sweep-home.`)
+  homes.push(home)
   execFileSync("sh", [`${here}fixture.sh`, home])
   return home
 }
@@ -20,6 +24,7 @@ function sweep(home: string, ...args: string[]) {
     HOME: home,
     TMPDIR: `${home}/tmp/`,
     SWEEP_AGENT_TMP: `${home}/agent`,
+    SWEEP_BIG_SESSION_KB: "20480",
     ANDROID_HOME: `${home}/sdk`,
   }
   // SWEEP_BIN runs the same checks against the compiled binary
@@ -59,8 +64,83 @@ test("apply removes exactly what the dry run lists", () => {
   assert.ok(existsSync(`${home}/.local/state/sweep/history.log`))
 })
 
+// a file of `mb` megabytes last touched `hours` ago, and its folders with it
+function put(home: string, path: string, mb: number, hours: number) {
+  const at = Date.now() / 1000 - hours * 3600
+  const parts = path.split("/")
+  mkdirSync(`${home}/${parts.slice(0, -1).join("/")}`, { recursive: true })
+  writeFileSync(`${home}/${path}`, Buffer.alloc(mb * 1024 * 1024, 1))
+  for (let i = parts.length; i > 0; i--) utimesSync(`${home}/${parts.slice(0, i).join("/")}`, at, at)
+}
+
+test("sessions: a day idle goes, 4 hours idle is kept, --sessions and --only pick exact ones", () => {
+  const home = fakeHome()
+  put(home, "agent/proj/aaaaaaaa-1/scratchpad/blob", 21, 6)
+  put(home, "agent/proj/bbbbbbbb-2/scratchpad/blob", 21, 6)
+  put(home, "agent/proj/cccccccc-3/scratchpad/blob", 12, 30)
+  put(home, "agent/proj/dddddddd-4/scratchpad/blob", 21, 1)
+  // idle scratch files, but the session itself was used an hour ago
+  put(home, "agent/proj/eeeeeeee-5/scratchpad/blob", 21, 30)
+  put(home, ".claude-work/projects/proj/eeeeeeee-5.jsonl", 0, 1)
+
+  const dry = sweep(home, "--dry-run").stdout
+  assert.match(dry, /21M {2}claude tmp proj aaaaaaaa +kept, 1 session, used in the last 24h/)
+  assert.match(dry, /12M {2}claude tmp proj +1 sessions, idle 24h/)
+  assert.doesNotMatch(dry, /dddddddd|eeeeeeee/)
+
+  const result = sweep(home, "--apply", "--sessions=4", "--only", "aaaaaaaa")
+  assert.equal(result.status, 0, result.stderr)
+  assert.match(result.stdout, /freed 21M/)
+  assert.ok(!existsSync(`${home}/agent/proj/aaaaaaaa-1`))
+  for (const kept of ["agent/proj/bbbbbbbb-2", "agent/proj/cccccccc-3", "agent/proj/dddddddd-4", "agent/proj/eeeeeeee-5", "Library/Caches/foo/blob"]) {
+    assert.ok(existsSync(`${home}/${kept}`), kept)
+  }
+  assert.match(sweep(home, "--apply", "--only", "nope").stdout, /no removable row matches --only/)
+})
+
+test("web builds go, build folders with a login or tracked files stay", () => {
+  const home = fakeHome()
+  const old = 24 * 60
+  put(home, "Documents/nolambda/site/.next/blob", 11, old)
+  put(home, "Documents/nolambda/fresh/.next/blob", 11, 1)
+  put(home, "Documents/nolambda/shop/build/blob", 11, old)
+  put(home, "Documents/nolambda/shop/build/telegram.session", 0, old)
+  put(home, "Documents/nolambda/tracked/build/blob", 11, old)
+  const repo = `${home}/Documents/nolambda/tracked`
+  execFileSync("git", ["-C", repo, "init", "-q"])
+  execFileSync("git", ["-C", repo, "add", "build"])
+
+  const out = sweep(home, "--dry-run", "--builds").stdout
+  assert.match(out, /~\/Documents\/nolambda\/fresh\/\.next +web build output/)
+  assert.equal(sweep(home, "--apply").status, 0)
+  assert.ok(!existsSync(`${home}/Documents/nolambda/site/.next`))
+  for (const kept of ["fresh/.next/blob", "shop/build/telegram.session", "shop/build/blob", "tracked/build/blob"]) {
+    assert.ok(existsSync(`${home}/Documents/nolambda/${kept}`), kept)
+  }
+  assert.match(sweep(home, "--dry-run").stdout, /shop\/build +kept, holds telegram\.session, check by hand/)
+})
+
+test("old npx packages go, transcripts are only listed", () => {
+  const home = fakeHome()
+  const old = 24 * 60
+  put(home, ".npm/_npx/aaa/blob", 2, old)
+  put(home, ".npm/_npx/bbb/blob", 2, 1)
+  put(home, ".claude-work/projects/proj/old.jsonl", 11, old)
+  put(home, ".codex/sessions/2026/old.jsonl", 11, old)
+  // --all ignores the cutoff everywhere else, transcripts must still stay
+  const result = sweep(home, "--apply")
+  assert.match(result.stdout, /~\/\.claude-work\/projects transcripts +kept, 1 files older than 14d/)
+  assert.equal(sweep(home, "--apply", "--all").status, 0)
+  assert.ok(!existsSync(`${home}/.npm/_npx/aaa`))
+  for (const kept of [".claude-work/projects/proj/old.jsonl", ".codex/sessions/2026/old.jsonl"]) {
+    assert.ok(existsSync(`${home}/${kept}`), kept)
+  }
+})
+
 test("bad options exit 1 with a hint", () => {
   const home = fakeHome()
+  assert.equal(sweep(home, "--dry-run", "--sessions=0").status, 1)
+  assert.equal(sweep(home, "--dry-run", "--only").status, 1)
   const bad = sweep(home, "--nope")
   assert.equal(bad.status, 1)
   assert.match(bad.stderr, /unknown option: --nope/)
