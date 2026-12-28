@@ -18,6 +18,16 @@
     "zed"
   ],
   "skills": {
+    "cf-cli": {
+      "commit": "632f781b4a1f889050af7dbf70e83375135ba1ad",
+      "installedAt": "2026-12-23T05:43:29.936Z",
+      "skillFolderHash": "0d6118b868e68067f6f4000426cb77e379f6aa7e",
+      "skillPath": "skills/cf-cli/SKILL.md",
+      "source": "cloudflare/skills",
+      "sourceType": "github",
+      "sourceUrl": "https://github.com/cloudflare/skills.git",
+      "updatedAt": "2026-12-23T05:43:29.936Z"
+    },
     "find-skills": {
       "installedAt": "2026-08-06T03:46:02.072Z",
       "skillFolderHash": "76a98a285cb0434f3d39e1a873823556330e398b",
@@ -142,6 +152,16 @@
       "sourceType": "github",
       "sourceUrl": "https://github.com/mattpocock/skills.git",
       "updatedAt": "2026-08-06T03:45:45.881Z"
+    },
+    "workers-best-practices": {
+      "commit": "632f781b4a1f889050af7dbf70e83375135ba1ad",
+      "installedAt": "2026-12-23T05:43:29.936Z",
+      "skillFolderHash": "072d5652eb54872cb12be665e03b372ac8ff4fcc",
+      "skillPath": "skills/workers-best-practices/SKILL.md",
+      "source": "cloudflare/skills",
+      "sourceType": "github",
+      "sourceUrl": "https://github.com/cloudflare/skills.git",
+      "updatedAt": "2026-12-23T05:43:29.936Z"
     }
   },
   "version": 3

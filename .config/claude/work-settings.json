@@ -79,5 +79,13 @@
   },
   "env": {
     "MCP_TIMEOUT": "60000"
-  }
+  },
+  "deniedMcpServers": [
+    {
+      "serverName": "claude.ai Atlassian"
+    },
+    {
+      "serverName": "claude.ai Atlassian MCP"
+    }
+  ]
 }

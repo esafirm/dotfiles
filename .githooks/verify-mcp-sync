@@ -34,6 +34,8 @@ GEMINI_ONLY = {"android-studio-debugger"}
 # opencode shell rules with no Claude counterpart: `ask *` is Claude's default,
 # and review-pr.sh is opencode's own /review-pr command.
 SHELL_SKIP = {("ask", "*"), ("allow", "*review-pr.sh*")}
+# claude.ai connectors exist only in Claude, so opencode has no rule to match.
+CLAUDE_ONLY_PREFIX = "mcp__claude_ai_"
 REF = None
 
 
@@ -191,7 +193,9 @@ def main():
 
     for effect, rules in expected_perms.items():
         actual_rules = {
-            r for r in settings.get("permissions", {}).get(effect, []) if r.startswith("mcp__")
+            r
+            for r in settings.get("permissions", {}).get(effect, [])
+            if r.startswith("mcp__") and not r.startswith(CLAUDE_ONLY_PREFIX)
         }
         for r in sorted(rules - actual_rules):
             errors.append(f"permission '{r}' missing from claude permissions.{effect}")
