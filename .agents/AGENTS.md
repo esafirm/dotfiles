@@ -84,3 +84,14 @@ Never add AI attribution, credits, signatures, badges, or promotional footers to
 
 Do not write or run ad-hoc Python scripts unless strictly necessary (e.g. complex data structures or logic that cannot be handled cleanly in shell). Prefer dedicated tools, standard CLI utilities, or bash pipelines (`grep`, `awk`, `sed`, `jq`) instead.
 
+## Launching Chrome From Scripts
+
+Applies to every agent and every subagent, one-off scripts included.
+
+On macOS, Chrome copies its own app into the user temp folder at every start. The copy stays
+behind when the script exits or is killed before Chrome closes.
+
+- When a script launches the installed Google Chrome (Playwright `channel: 'chrome'`, Puppeteer,
+  or the binary directly), pass `--disable-features=MacAppCodeSignClone`. If the script already
+  passes `--disable-features`, add it to that list, since Chrome only reads the last one.
+- Close the browser in a `finally` block, so a failed run doesn't leave Chrome open.
