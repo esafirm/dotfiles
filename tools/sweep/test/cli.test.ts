@@ -159,19 +159,26 @@ test("rust targets and gradle transforms go, --kept needs --only and takes only 
   }
 })
 
-test("old npx packages go, transcripts are only listed", () => {
+test("old npx packages and transcripts go, recent transcripts and memory notes stay", () => {
   const home = fakeHome()
   const old = 24 * 60
   put(home, ".npm/_npx/aaa/blob", 2, old)
   put(home, ".npm/_npx/bbb/blob", 2, 1)
   put(home, ".claude-work/projects/proj/old.jsonl", 11, old)
+  put(home, ".claude-work/projects/proj/memory/note.md", 0, old)
+  put(home, ".claude-work/projects/proj/week.jsonl", 0, 24 * 7)
+  put(home, ".claude-work/projects/proj/now.jsonl", 11, 1)
   put(home, ".codex/sessions/2026/old.jsonl", 11, old)
-  // --all ignores the cutoff everywhere else, transcripts must still stay
-  const result = sweep(home, "--apply")
-  assert.match(result.stdout, /~\/\.claude-work\/projects transcripts +kept, 1 files older than 14d/)
+  assert.match(sweep(home, "--dry-run").stdout, /11M {2}~\/\.claude-work\/projects transcripts +1 files older than 14d/)
+  assert.equal(sweep(home, "--apply").status, 0)
+  for (const gone of [".npm/_npx/aaa", ".claude-work/projects/proj/old.jsonl", ".codex/sessions/2026/old.jsonl"]) {
+    assert.ok(!existsSync(`${home}/${gone}`), gone)
+  }
+  assert.ok(existsSync(`${home}/.npm/_npx/bbb/blob`))
+  assert.ok(existsSync(`${home}/.claude-work/projects/proj/week.jsonl`))
+  // --all drops the cutoff everywhere else, a session from today still stays
   assert.equal(sweep(home, "--apply", "--all").status, 0)
-  assert.ok(!existsSync(`${home}/.npm/_npx/aaa`))
-  for (const kept of [".claude-work/projects/proj/old.jsonl", ".codex/sessions/2026/old.jsonl"]) {
+  for (const kept of [".claude-work/projects/proj/now.jsonl", ".claude-work/projects/proj/memory/note.md"]) {
     assert.ok(existsSync(`${home}/${kept}`), kept)
   }
 })

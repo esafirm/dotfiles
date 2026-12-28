@@ -362,9 +362,10 @@ export async function scanClean(store: Store, options: CleanOptions) {
     })
   }
 
-  // Transcripts are the only copy of a session, so they are never picked for you.
+  // Transcripts past the cutoff. Those sessions can no longer be resumed or searched.
+  // Only the .jsonl files go: Claude keeps its memory notes next to them.
   const scanTranscripts = async () => {
-    // --all must not reach the transcripts of running sessions
+    // --all and --older-than 0 must not reach the transcripts of running sessions
     const old = marker("transcript-marker", daysAgo(Math.max(1, options.days)))
     const dirs = [`${HOME}/.codex/sessions`, `${HOME}/.codex/archived_sessions`, ...claudeHomes.map((home) => `${home}/projects`)]
     for (const dir of dirs.filter(isDir)) {
@@ -372,10 +373,8 @@ export async function scanClean(store: Store, options: CleanOptions) {
       const files = lines(out)
       const size = files.reduce((sum, row) => sum + (parseInt(row, 10) || 0), 0)
       if (size < 10240) continue
-      keep(size, `${tilde(dir)} transcripts`, `${files.length} files older than ${Math.max(1, options.days)}d`, dir, {
-        action: { type: "old_files", dir, marker: old.path, name: "*.jsonl" },
-        warning: "those sessions can no longer be resumed or searched",
-      })
+      const reason = `${files.length} files older than ${Math.max(1, options.days)}d, those sessions can't be resumed after`
+      plan(size, `${tilde(dir)} transcripts`, reason, { type: "old_files", dir, marker: old.path, name: "*.jsonl" }, dir)
     }
   }
 

@@ -52,8 +52,8 @@ const HINTS: [RegExp, string][] = [
   [/^~\/\.npm\/_npx$/, "packages npx ran, sweep"],
   [/^~\/Library\/pnpm(\/store)?$/, "pnpm store prune"],
   [/^~\/\.cache\/uv$/, "uv cache prune"],
-  [/^~\/\.codex\/(archived_)?sessions$/, "transcripts, sweep lists old ones"],
-  [/^~\/\.claude[^/]*\/projects$/, "transcripts, sweep lists old ones"],
+  [/^~\/\.codex\/(archived_)?sessions$/, "transcripts, sweep drops old ones"],
+  [/^~\/\.claude[^/]*\/projects$/, "transcripts, sweep drops old ones"],
   [/^~\/\.Trash$/, "empty it, or sweep"],
 ]
 

@@ -49,7 +49,8 @@ copies go once untouched for 4 hours and not open in any process, Claude
 session temp once idle for a day, or --sessions hours. Build output, web builds
 like .next, Rust target folders and Gradle transforms included, keeps the age
 cutoff unless --builds is passed, so run that when no build is in progress. A build folder with a login or key in it, or with
-files git tracks, stays. Agent transcripts are listed but never picked for you.`
+files git tracks, stays. Claude and Codex transcripts go after --older-than days,
+at least one, and those sessions can't be resumed after.`
 
 function fail(message: string): never {
   process.stderr.write(`sweep: ${message}\n`)
