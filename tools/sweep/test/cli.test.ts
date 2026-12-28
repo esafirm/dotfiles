@@ -120,6 +120,45 @@ test("web builds go, build folders with a login or tracked files stay", () => {
   assert.match(sweep(home, "--dry-run").stdout, /shop\/build +kept, holds telegram\.session, check by hand/)
 })
 
+test("rust targets and gradle transforms go, --kept needs --only and takes only its rows", () => {
+  const home = fakeHome()
+  const old = 24 * 60
+  put(home, "Documents/nolambda/mono/apps/gen/src-tauri/target/debug/blob", 11, old)
+  put(home, "Documents/nolambda/mono/apps/gen/src-tauri/target/CACHEDIR.TAG", 0, old)
+  put(home, "Documents/nolambda/other/target/blob", 11, old)
+  put(home, ".gradle/caches/8.0/transforms/a/blob", 11, 1)
+  put(home, ".cache/hyperframes/history/p/blob", 2, old)
+  writeFileSync(`${home}/.cache/hyperframes/history/p/project.json`, JSON.stringify({ dir: `${home}/Documents/oss/proj` }))
+  put(home, ".cache/hyperframes/history/gone/blob", 2, old)
+  writeFileSync(`${home}/.cache/hyperframes/history/gone/project.json`, JSON.stringify({ dir: "/Volumes/gone/deleted-video" }))
+  put(home, ".cache/hyperframes/history/big/blob", 21, old)
+  writeFileSync(`${home}/.cache/hyperframes/history/big/project.json`, JSON.stringify({ dir: "/Volumes/gone/film/sticker" }))
+  put(home, ".codex/packages/blob", 2, old)
+
+  const dry = sweep(home, "--dry-run").stdout
+  assert.match(dry, /src-tauri\/target +cargo build output/)
+  assert.doesNotMatch(dry, /other\/target/)
+  assert.match(dry, /gradle 8\.0 transforms +kept, used in the last 14d, sweep --builds/)
+  assert.equal(sweep(home, "--apply", "--kept").status, 1)
+
+  // without --kept a kept row stays even when --only names it
+  sweep(home, "--apply", "--only", "hyperframes history")
+  assert.ok(existsSync(`${home}/.cache/hyperframes/history/p/blob`))
+  sweep(home, "--apply", "--kept", "--only", "hyperframes history")
+  assert.ok(!existsSync(`${home}/.cache/hyperframes/history/p`))
+  // the project is gone, so its history may be the only copy
+  assert.ok(existsSync(`${home}/.cache/hyperframes/history/gone/blob`))
+  sweep(home, "--apply", "--kept", "--only", "hyperframes project film/sticker")
+  assert.ok(!existsSync(`${home}/.cache/hyperframes/history/big`))
+  assert.ok(existsSync(`${home}/.cache/hyperframes/history/gone/blob`))
+  sweep(home, "--apply", "--builds", "--only", "transforms", "--only", "src-tauri/target")
+  assert.ok(!existsSync(`${home}/.gradle/caches/8.0/transforms`))
+  assert.ok(!existsSync(`${home}/Documents/nolambda/mono/apps/gen/src-tauri/target`))
+  for (const kept of [".codex/packages/blob", ".gradle/caches/8.0/blob", "Documents/nolambda/other/target/blob", "Library/Caches/foo/blob"]) {
+    assert.ok(existsSync(`${home}/${kept}`), kept)
+  }
+})
+
 test("old npx packages go, transcripts are only listed", () => {
   const home = fakeHome()
   const old = 24 * 60

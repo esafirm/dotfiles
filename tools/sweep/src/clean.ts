@@ -52,6 +52,8 @@ export interface CleanOptions {
   sessionHours: number
   /** Report and apply only touch rows whose label or path contains one of these. */
   only: string[]
+  /** With only: matching kept rows that can be forced go too. */
+  kept: boolean
   roots: string[]
 }
 
@@ -67,6 +69,7 @@ export function defaultCleanOptions(): CleanOptions {
     containers: false,
     sessionHours: 24,
     only: [],
+    kept: false,
     roots: [`${HOME}/Documents/bandlab`, `${HOME}/Documents/oss`, `${HOME}/Documents/nolambda`, `${HOME}/AndroidStudioProjects`],
   }
   return options
@@ -181,7 +184,7 @@ export async function scanClean(store: Store, options: CleanOptions) {
   // caches expensive to rebuild, holding model downloads, or backups
   const skipCacheName = (name: string) => {
     if (name === "com.apple.Safari" || name.startsWith("com.apple.WebKit")) return false
-    if (name.startsWith("com.apple.") || ["CloudKit", "Homebrew", "Google", "models"].includes(name)) return true
+    if (name.startsWith("com.apple.") || ["CloudKit", "Homebrew", "Google", "models", "hyperframes"].includes(name)) return true
     const heavy = ["ms-playwright", "puppeteer", "huggingface", "ollama", "whisper", "torch", "lm-studio"]
     if (heavy.some((prefix) => name.startsWith(prefix))) return true
     return /[Bb]ackup/.test(name) || /\.(bundle|bak|old)$/.test(name)
@@ -556,7 +559,8 @@ export async function scanClean(store: Store, options: CleanOptions) {
   section("gradle")
   // One find per root fills the lists the gradle, project and android scans
   // read. Files: build scripts, catalogs, properties and convention plugins.
-  // Dirs: build, .gradle and web build output up to depth 4, build dirs under src/ left out.
+  // Dirs: build, .gradle and web build output up to depth 4, build dirs under src/ left out,
+  // and Cargo's target up to depth 5, which it marks with a CACHEDIR.TAG.
   const projFiles: string[] = []
   const projDirs: string[] = []
   const walks = [
@@ -568,6 +572,7 @@ export async function scanClean(store: Store, options: CleanOptions) {
       walk.root, "-mindepth", "1", "-maxdepth", String(walk.depth),
       "(", "-name", "node_modules", "-o", "-name", ".git", "-o", "-name", "Pods", ")", "-prune",
       "-o", "-type", "d", "(", "-name", "build", "-o", "-name", ".gradle", ...WEB_BUILDS.flatMap((name) => ["-o", "-name", name]), ")", "-prune", "-print",
+      "-o", "-type", "d", "-name", "target", "-exec", "test", "-f", "{}/CACHEDIR.TAG", ";", "-prune", "-print",
       "-o", "-type", "f", "(", "-name", "*.gradle", "-o", "-name", "*.gradle.kts", "-o", "-name", "*.toml",
       "-o", "-name", "*.properties", "-o", "-path", "*/buildSrc/*.kt", "-o", "-path", "*/build-logic/*.kt", ")", "-print",
     ]
@@ -579,7 +584,9 @@ export async function scanClean(store: Store, options: CleanOptions) {
       const rel = path.slice(walk.root.length + 1)
       const parts = rel.split("/")
       const name = parts[parts.length - 1]
-      if (name === "build" || name === ".gradle" || WEB_BUILDS.includes(name!)) {
+      if (name === "target") {
+        if (parts.length <= 5) projDirs.push(path)
+      } else if (name === "build" || name === ".gradle" || WEB_BUILDS.includes(name!)) {
         if (parts.length <= 4 && !(name === "build" && /(^|\/)src\//.test(rel))) projDirs.push(path)
       } else {
         projFiles.push(path)
@@ -623,6 +630,17 @@ export async function scanClean(store: Store, options: CleanOptions) {
       } else {
         await report(d, `gradle ${v} distribution`, "no project uses it")
       }
+    }
+    // extracted dependencies of the versions still in use, rebuilt by the next build
+    for (const d of children(`${HOME}/.gradle/caches`, digits)) {
+      const transforms = `${d}/transforms`
+      const v = base(d)
+      if (!referenced.has(v) || !isDir(transforms)) continue
+      const size = await kbWide(transforms)
+      if (size < 10240) continue
+      if (running.has(v)) keep(size, `gradle ${v} transforms`, "a daemon uses it, gradlew --stop", transforms)
+      else if (await staleBuild(transforms)) plan(size, `gradle ${v} transforms`, "the next build recreates it", { type: "rm", path: transforms }, transforms)
+      else keep(size, `gradle ${v} transforms`, `used in the last ${options.days}d, sweep --builds`, transforms, { action: { type: "rm", path: transforms }, warning: "the next build with this Gradle is slower" })
     }
     // build cache entries, one row per last-used range. Gradle touches an entry each
     // time it is used, so mtime is "last used". Ranges past the cutoff start picked,
@@ -712,13 +730,14 @@ export async function scanClean(store: Store, options: CleanOptions) {
     // nor one with files git tracks
     if ((await run("git", ["-C", parent(d), "ls-files", "--", base(d)])).out !== "") return found
     const web = WEB_BUILDS.includes(base(d))
-    // a dev server is running on it
-    if (web && openPaths.some((path) => path.startsWith(d + "/"))) return found
+    const cargo = base(d) === "target"
+    // a dev server or a cargo build is running on it
+    if ((web || cargo) && openPaths.some((path) => path.startsWith(d + "/"))) return found
     const size = await kb(d)
     if (size < 10240) return found
     const secrets = SECRETS.flatMap((name, i) => (i === 0 ? ["-name", name] : ["-o", "-name", name]))
     const secret = lines((await run("find", [d, "-maxdepth", "3", "-type", "f", "(", ...secrets, ")", "-print", "-quit"])).out)[0]
-    found.push({ path: d, size, reason: web ? "web build output" : "build output", secret: secret === undefined ? "" : base(secret) })
+    found.push({ path: d, size, reason: web ? "web build output" : cargo ? "cargo build output" : "build output", secret: secret === undefined ? "" : base(secret) })
     return found
   })
   for (const rows of projectRows) {
@@ -840,6 +859,37 @@ export async function scanClean(store: Store, options: CleanOptions) {
   if (isDir(`${HOME}/.cache/uv`) && (await run("uv", ["--version"])).code === 0) {
     cmd(0, "unused uv cache entries", "uv cache prune", ["uv", "cache", "prune"])
   }
+  const history = `${HOME}/.cache/hyperframes/history`
+  // one folder per project. When the project itself is gone this may be its only copy,
+  // so those get their own row. Projects in temp folders count as throwaway.
+  const versions: string[] = []
+  const orphans: string[] = []
+  const names = new Map<string, string>()
+  for (const d of children(history, visible).filter(isDir)) {
+    const match = /"dir":\s*"([^"]+)"/.exec(readText(`${d}/project.json`))
+    const project = match ? match[1]! : ""
+    if (project !== "" && (isDir(project) || /^\/(private|tmp|var)\//.test(project))) versions.push(d)
+    else orphans.push(d)
+    names.set(d, project === "" ? base(d) : `${base(parent(project))}/${base(project)}`)
+  }
+  const HISTORY = marker("history-marker", now)
+  if (versions.length > 0) {
+    keep(await kbMany(versions), "hyperframes history", `older versions of ${versions.length} projects`, history, {
+      action: { type: "rm_list", paths: versions, marker: HISTORY.path },
+      warning: "hyperframes can no longer go back to older versions of a project",
+    })
+  }
+  const gone = (size: number, label: string, paths: string[], detail: string) => {
+    keep(size, label, `${paths.length} moved or gone, maybe the only copy`, detail, {
+      action: { type: "rm_list", paths, marker: HISTORY.path },
+      warning: "this may be the only copy of the video project",
+    })
+  }
+  const orphanSizes = await kbEach(orphans)
+  const isBig = (d: string) => (orphanSizes.get(d) ?? 0) >= Math.min(BIG_SESSION, 102400)
+  for (const d of orphans.filter(isBig)) gone(orphanSizes.get(d) ?? 0, `hyperframes project ${names.get(d) ?? ""}`, [d], d)
+  const small = orphans.filter((d) => !isBig(d))
+  if (small.length > 0) gone(small.reduce((sum, d) => sum + (orphanSizes.get(d) ?? 0), 0), "other hyperframes projects", small, "")
   const heavy = [".cache/huggingface", ".cache/whisper", ".cache/torch", ".cache/lm-studio", ".ollama/models", "Library/Caches/ms-playwright", "Library/Caches/puppeteer"]
   for (const rel of heavy) {
     const d = `${HOME}/${rel}`

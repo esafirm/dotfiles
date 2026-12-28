@@ -31,6 +31,8 @@ Clean options (sweep [clean] ...):
   --sessions[=N]              pick agent session temp idle for N hours (default: 4)
   --only TEXT                 with --dry-run or --apply: only rows whose name or path
                               contains TEXT (repeatable)
+  --kept                      with --only: also remove matching kept rows that the app
+                              lets you pick after a confirm
 
 In the app, 1-4 switch tabs. Clean and uninstall rows start picked, commands
 under "run these yourself" start unpicked and run on the terminal after the
@@ -45,8 +47,8 @@ latest commit must be a PR head: merged or closed goes now, ready for review
 after --older-than days, drafts stay. $TMPDIR entries and Chrome's leftover app
 copies go once untouched for 4 hours and not open in any process, Claude
 session temp once idle for a day, or --sessions hours. Build output, web builds
-like .next included, keeps the age cutoff unless --builds is passed, so run that
-when no build is in progress. A build folder with a login or key in it, or with
+like .next, Rust target folders and Gradle transforms included, keeps the age
+cutoff unless --builds is passed, so run that when no build is in progress. A build folder with a login or key in it, or with
 files git tracks, stays. Agent transcripts are listed but never picked for you.`
 
 function fail(message: string): never {
@@ -129,6 +131,8 @@ async function main(): Promise<number> {
     } else if (arg === "--sessions" || arg.startsWith("--sessions=")) {
       options.sessionHours = arg.includes("=") ? number(arg.slice(11), "--sessions=") : 4
       if (options.sessionHours < 1) fail("--sessions= needs at least 1 hour")
+    } else if (arg === "--kept") {
+      options.kept = true
     } else if (arg === "--only" || arg.startsWith("--only=")) {
       const value = arg.includes("=") ? arg.slice(7) : args.shift()
       if (!value) fail("--only needs some text")
@@ -150,6 +154,7 @@ async function main(): Promise<number> {
 
   const terminal = process.stdin.isTTY === true && process.stdout.isTTY === true
   if (mode === "auto") mode = terminal ? "pick" : "dry"
+  if (options.kept && options.only.length === 0) fail("--kept needs --only")
   if (options.only.length > 0 && (tab !== "clean" || mode === "pick")) fail("--only needs --dry-run or --apply")
   if (tab === "clean" && mode !== "pick") {
     await reportClean(options, mode === "apply")

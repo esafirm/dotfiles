@@ -38,6 +38,7 @@ const HINTS: [RegExp, string][] = [
   [/\/\.gradle$/, "project Gradle state, rebuilt on demand"],
   [/\/build$/, "build output, sweep (or --builds when recent)"],
   [/\/\.(next|nuxt|output|svelte-kit|turbo)$/, "web build output, sweep (or --builds when recent)"],
+  [/\/target$/, "Rust or Maven build output, sweep lists Rust ones (--builds when recent)"],
   [/\/node_modules$/, "reinstall with the package manager"],
   [/^~\/\.android\/avd\/gradle-managed$/, "Gradle recreates these"],
   [/^~\/\.android\/avd\/[^/]+\.avd$/, "emulator disk, remove in Device Manager if unused"],

@@ -1,7 +1,7 @@
 // Plain output for --dry-run, --apply and pipes: one block per section as it finishes.
 import { applyQuiet, createOutcome, paint, printResult, summary } from "./apply.ts"
 import { type CleanOptions, scanClean } from "./clean.ts"
-import { createStore, type Item, sectionKb, type Store } from "./model.ts"
+import { createStore, forceable, forceItem, type Item, sectionKb, type Store } from "./model.ts"
 import { diskKb, fmtKb, freeKb } from "./sys.ts"
 
 const columns = () => process.stdout.columns || 120
@@ -66,6 +66,7 @@ export async function reportClean(options: CleanOptions, apply: boolean) {
   await scanClean(store, options)
 
   const wanted = (item: Item) => options.only.length === 0 || options.only.some((text) => item.label.includes(text) || item.detail.includes(text))
+  if (options.kept) store.items.filter((item) => forceable(item) && wanted(item)).forEach((item) => forceItem(item))
   const safe: Item[] = store.items.filter((item) => item.kind === "del" && wanted(item))
   const total = safe.reduce((sum, item) => sum + item.kb, 0)
   console.log("")
