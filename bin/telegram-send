@@ -1,0 +1,79 @@
+#!/usr/bin/env bash
+# Sends text or a file to one Telegram chat through a bot.
+# Run it with `vein call telegram ...`, which fills in the variables below.
+set -euo pipefail
+
+usage() {
+  cat <<'EOF'
+usage: telegram-send check                      show the bot and the chat, sends nothing
+       telegram-send text <message | ->         send text, - reads it from stdin
+       telegram-send file <path> [caption]      send a video, photo or any other file (50 MB at most)
+
+TELEGRAM_BOT_TOKEN   token from @BotFather
+TELEGRAM_CHAT_ID     where messages go
+TELEGRAM_THREAD_ID   optional forum topic, General when unset or 1
+EOF
+}
+
+die() { printf 'telegram-send: %s\n' "$1" >&2; exit "${2:-1}"; }
+
+# api <method> [curl args]: prints the result. The token goes through stdin, so `ps` can't show it.
+api() {
+  local method=$1 reply; shift
+  reply=$(printf 'url = "https://api.telegram.org/bot%s/%s"\n' "$TELEGRAM_BOT_TOKEN" "$method" |
+    curl --silent --show-error --connect-timeout 15 --max-time 600 --config - "$@") ||
+    die "no answer to $method. If you were sending, look in the chat before you retry."
+  [[ $(jq -r '.ok' <<<"$reply" 2>/dev/null) == true ]] ||
+    die "Telegram refused $method: $(jq -r '.description // "unreadable reply"' <<<"$reply" 2>/dev/null)"
+  jq -c '.result' <<<"$reply"
+}
+
+send() {
+  local method=$1 target=(--form-string "chat_id=$TELEGRAM_CHAT_ID"); shift
+  if [[ ${TELEGRAM_THREAD_ID:-1} != 1 ]]; then target+=(--form-string "message_thread_id=$TELEGRAM_THREAD_ID"); fi
+  api "$method" "${target[@]}" "$@" | jq -r '"sent message \(.message_id) to \(.chat.title // .chat.username // .chat.id)"'
+}
+
+case "${1:-}" in
+  -h | --help | help) usage; exit 0 ;;
+  check) [[ $# == 1 ]] || { usage >&2; exit 2; } ;;
+  text) [[ $# == 2 && -n $2 ]] || { usage >&2; exit 2; } ;;
+  file) [[ $# == 2 || $# == 3 ]] || { usage >&2; exit 2; } ;;
+  *) usage >&2; exit 2 ;;
+esac
+
+[[ ${TELEGRAM_BOT_TOKEN:-} =~ ^[0-9]+:[A-Za-z0-9_-]+$ ]] || die "TELEGRAM_BOT_TOKEN is missing or isn't a bot token"
+[[ -n ${TELEGRAM_CHAT_ID:-} ]] || die "TELEGRAM_CHAT_ID is missing"
+
+case "$1" in
+  check)
+    api getMe | jq -r '"bot   @\(.username)"'
+    api getChat --form-string "chat_id=$TELEGRAM_CHAT_ID" |
+      jq -r --arg topic "${TELEGRAM_THREAD_ID:-1}" '"chat  \(.title // .username // .id) (\(.type)), topic \($topic)"'
+    ;;
+  text)
+    message=$2
+    if [[ $message == - ]]; then message=$(cat); fi
+    send sendMessage --form-string "text=$message"
+    ;;
+  file)
+    path=$2
+    [[ -f $path && -r $path ]] || die "can't read $path"
+    (($(wc -c <"$path") <= 50000000)) || die "$path is over the 50 MB a bot can send"
+    case "$(tr '[:upper:]' '[:lower:]' <<<"${path##*.}")" in
+      mp4) method=sendVideo field=video ;;
+      jpg | jpeg | png)
+        method=sendPhoto field=photo
+        # Telegram takes photos up to 10 MB, larger ones only as files.
+        if (($(wc -c <"$path") > 10000000)); then method=sendDocument field=document; fi
+        ;;
+      *) method=sendDocument field=document ;;
+    esac
+    # curl reads ; and , in a bare path as syntax, so quote it.
+    quoted=${path//\\/\\\\}; quoted=${quoted//\"/\\\"}
+    extra=()
+    if [[ $field == video ]]; then extra+=(--form-string supports_streaming=true); fi
+    if [[ -n ${3:-} ]]; then extra+=(--form-string "caption=$3"); fi
+    send "$method" --form "$field=@\"$quoted\"" ${extra[@]+"${extra[@]}"}
+    ;;
+esac

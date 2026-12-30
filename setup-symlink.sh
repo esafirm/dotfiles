@@ -126,6 +126,9 @@ setup_link "$SETUP_ROOT/bin/firebase-mcp" "$HOME/.local/bin/firebase-mcp"
 setup_link "$SETUP_ROOT/bin/play-store-mcp" "$HOME/.local/bin/play-store-mcp"
 setup_link "$SETUP_ROOT/kotlin/kscripts/jenkins" "$SETUP_ROOT/bin/jenkins"
 
+## vein, the tool router. Local-only tools sit next to this link.
+setup_link "$SETUP_ROOT/.config/vein/tools.toml" "$HOME/.config/vein/tools.toml"
+
 ## Ghostty
 setup_link "$SETUP_ROOT/.config/ghostty/config" "$HOME/.config/ghostty/config"
 setup_link "$SETUP_ROOT/.config/ghostty/appearance" "$HOME/.config/ghostty/appearance"

@@ -13,6 +13,17 @@ else
     printf 'Skip cf: it needs npm.\n'
 fi
 
+# vein is the tool router agents use. Its repo is private, so its installer is read through gh.
+if gh auth status --hostname github.com >/dev/null 2>&1; then
+    setup_run bash -c 'set -o pipefail; gh api repos/esafirm/vein/contents/install.sh -H "Accept: application/vnd.github.raw" | bash' ||
+        printf 'Could not install vein, going on without it.\n' >&2
+    # Asks for the key the first time. Later runs only bring newer values.
+    setup_run "$HOME/.local/bin/vein" secrets pull personal ||
+        printf 'Going on without the synced secrets.\n' >&2
+else
+    printf 'Skip vein: sign in with `gh auth login`, then rerun ./setup.sh --only tools.\n'
+fi
+
 # sweep is TypeScript compiled to one native binary by scriptc, installed to
 # ~/.local/bin/sweep. Building needs Node 24 or later and clang.
 SWEEP="$SETUP_ROOT/tools/sweep"

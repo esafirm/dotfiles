@@ -1,0 +1,137 @@
+# Tools that `vein` offers to agents. This repo is public, so work-only tools go in another
+# file in ~/.config/vein, which is not tracked.
+#
+# safe      leading arguments of calls that only read. Everything else needs `vein call --yes`.
+#           "*" means every call.
+# secrets   variables filled in from ~/dotfiles/secrets when they are not already set.
+# examples  shown after `vein call`, so start with the tool's name.
+
+[[tool]]
+name = "acli"
+description = "Jira and Confluence: search, view, create, edit and comment on work items, sprints, boards and pages"
+command = ["acli"]
+safe = [
+    "help",
+    "jira workitem view",
+    "jira workitem search",
+    "jira workitem list-watchers",
+    "jira workitem attachment list",
+    "jira workitem comment list",
+    "jira workitem comment visibility",
+    "jira workitem link list",
+    "jira workitem link type",
+    "jira board search",
+    "jira board view",
+    "jira board list-projects",
+    "jira board list-sprints",
+    "jira sprint view",
+    "jira sprint list-workitems",
+    "jira project list",
+    "jira project view",
+    "jira filter list",
+    "jira filter list-columns",
+    "jira filter search",
+    "jira filter view",
+    "jira dashboard search",
+    "confluence page view",
+    "confluence space list",
+    "confluence space view",
+    "confluence blog list",
+    "confluence blog view",
+]
+examples = [
+    "acli jira workitem view ABC-123",
+    "acli jira workitem search --jql 'assignee = currentUser() AND statusCategory != Done'",
+    "acli help jira workitem create",
+]
+notes = "Read the atlassian-cli skill before creating or editing work items."
+
+[[tool]]
+name = "jenkins"
+description = "Jenkins CI: why a build failed, test reports, console logs, coverage, artifacts, trigger and follow builds"
+command = ["jenkins"]
+secrets = ["JENKINS_USER", "JENKINS_TOKEN"]
+safe = [
+    "help",
+    "skill",
+    "jobs",
+    "builds",
+    "build-info",
+    "failures",
+    "test-report",
+    "console",
+    "warnings",
+    "coverage",
+    "artifacts",
+    "download",
+    "queue",
+    "wait",
+    "plugins",
+    "validate",
+    "get-job-config",
+    "config-history",
+    "failure-causes get",
+]
+examples = [
+    "jenkins failures https://jenkins.example.com/job/my-job/123",
+    "jenkins builds my-job 5",
+    "jenkins skill",
+]
+notes = "`jenkins skill` prints the full guide. `credential` prints a secret value, so it is not safe."
+
+[[tool]]
+name = "instabox"
+description = "Cloud Linux sandboxes: list, create, run commands in, snapshot and delete boxes"
+command = ["instabox"]
+safe = [
+    "--help",
+    "whoami",
+    "usage",
+    "templates",
+    "ls",
+    "get",
+    "logs",
+    "snapshot ls",
+    "snapshot files",
+    "port ls",
+    "secrets ls",
+    "vault ls",
+]
+examples = ["instabox ls --json", "instabox usage"]
+notes = "Read the instabox skill before creating a box. Creating one can use paid plan limits."
+
+[[tool]]
+name = "git-reports"
+description = "HTML and Markdown reports kept inside a repo's .git folder: list, open and mark as read"
+command = ["git-reports"]
+safe = ["--help", "-l", "--list", "path"]
+examples = ["git-reports -l", "git-reports path"]
+notes = "Run it from inside the repo. `git-reports path` creates the folder when it is missing."
+
+[[tool]]
+name = "sweep"
+description = "macOS disk space: show what takes room, clean caches and build output, uninstall apps"
+command = ["sweep"]
+safe = ["--help", "top"]
+examples = ["sweep top ~ --min 5G", "sweep top ~/Library --depth 2"]
+notes = "`sweep --dry-run` only reports, but needs --yes because a later --apply on the same line would delete."
+
+[[tool]]
+name = "dotfiles-status"
+description = "Dotfiles health: current commit, distance from upstream, setup steps that need a rerun, broken links"
+command = ["dotfiles-status"]
+safe = ["*"]
+examples = ["dotfiles-status --no-fetch", "dotfiles-status --verify"]
+
+[[tool]]
+name = "telegram"
+description = "Send a message, video, photo or file to the user's Telegram chat through their bot"
+command = ["telegram-send"]
+secrets = ["TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_ID", "TELEGRAM_THREAD_ID"]
+safe = ["--help", "check"]
+examples = [
+    "telegram check",
+    "telegram text 'Render is done'",
+    "telegram file out.mp4 'Caption'",
+]
+notes = "The chat can be a group, so others may read what you send. If a send fails with no answer, ask the user to look in the chat before retrying. 50 MB per file at most."

@@ -220,6 +220,19 @@ Currently, we still need to manually setup this because we haven't found a way t
 
 > **Critical Rule:** Never put executable CLI scripts, top-level runner scripts, `.kts`, `.py`, or other non-function files in `scripts/`. They will be `source`d on every shell startup, fail if dependencies like `node` are not in the early `$PATH`, and terminate the login shell (e.g. crashing Ghostty on launch). Executable scripts always belong in `bin/`.
 
+## vein, the tool router
+
+`vein` lets agents find and run personal CLIs (`vein search`, `vein get`, `vein call`). It fills in
+the credentials a tool needs from `secrets`, and refuses any call that is not listed as safe unless
+it gets `--yes`. That is a reminder to ask, not a lock.
+
+- Program: its own private repo, `esafirm/vein`. `./setup.sh --only tools` installs or updates it,
+  after `gh auth login`, and asks once for the key to the encrypted `personal` secrets.
+- Secrets: `vein secrets push personal` and `vein secrets pull personal` sync them between machines.
+- Tools: `.config/vein/tools.toml`, linked into `~/.config/vein/`. Other `.toml` files in that
+  folder are read too and stay local, which is where work tools go.
+- Agents learn about it from `.agents/skills/vein`.
+
 ## MCP & Secrets Conventions
 
 1. **No Tokens in Tracked Files**: Sensitive API tokens and credentials must always go into `secrets` (which is `.gitignore`d). Never hardcode tokens in git-tracked MCP JSON files (`mcp_config.json`, `settings.json`, `mcp.json`, `opencode.jsonc`).
