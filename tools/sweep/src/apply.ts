@@ -1,6 +1,7 @@
 // Runs the actions of picked items.
 import type { Item } from "./model.ts"
 import { exists, fmtKb, freeKb, logAction, run, runTty } from "./sys.ts"
+import { saveToBranch } from "./worktree.ts"
 
 /** True when nothing under `path` changed since the marker file. */
 export async function idle(path: string, marker: string): Promise<boolean> {
@@ -75,7 +76,8 @@ export async function applyItem(item: Item): Promise<boolean> {
       return code === 0
     }
     case "worktree": {
-      // no --force unless you forced the row: git refuses when anything changed since the scan
+      if (action.save && !(await saveToBranch(action.path))) return false
+      // without --force git refuses when anything changed since the scan or the save
       const force = action.force ? ["--force"] : []
       const { code } = await run("git", ["-C", action.main, "worktree", "remove", ...force, "--", action.path])
       return code === 0

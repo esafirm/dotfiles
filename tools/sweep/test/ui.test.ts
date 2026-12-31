@@ -115,6 +115,9 @@ test("clean: kept rows go only after their own confirm", async () => {
   mkdirSync(repo, { recursive: true })
   const git = (...args: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...args], { stdio: "ignore" })
   git("-C", repo, "init", "-q")
+  // sweep commits with the repo's identity
+  git("-C", repo, "config", "user.name", "t")
+  git("-C", repo, "config", "user.email", "t@t")
   git("-C", repo, "commit", "-q", "--allow-empty", "-m", "init")
   git("-C", repo, "worktree", "add", "-q", "-b", "wip", wt)
   writeFileSync(`${wt}/notes.txt`, "unsaved")
@@ -134,7 +137,7 @@ test("clean: kept rows go only after their own confirm", async () => {
   h.app.press("space")
   let screen = h.screen()
   assert.match(screen, /Remove a kept row\?/)
-  assert.match(screen, /its 1 uncommitted changes are lost for good/)
+  assert.match(screen, /its changes are committed to wip, files git ignores are lost/)
   // the box opens on No, so enter alone backs out
   h.app.press("enter")
   assert.doesNotMatch(h.screen(), /Remove a kept row\?/)
@@ -161,8 +164,8 @@ test("clean: kept rows go only after their own confirm", async () => {
   await until(() => h.screen().includes("✓ freed"))
   assert.ok(!existsSync(wt), "the forced worktree is gone")
   assert.ok(existsSync(`${home}/.codex/packages/blob`), "the unforced row stays")
-  // the branch outlives its checkout
-  git("-C", repo, "rev-parse", "--verify", "wip")
+  // the branch outlives its checkout, with the changes on it
+  assert.equal(execFileSync("git", ["-C", repo, "show", "wip:notes.txt"], { encoding: "utf8" }), "unsaved")
 })
 
 test("clean: build cache splits by last use, recent ranges are kept but pickable", async () => {

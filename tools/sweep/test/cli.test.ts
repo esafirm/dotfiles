@@ -183,6 +183,82 @@ test("old npx packages and transcripts go, recent transcripts and memory notes s
   }
 })
 
+test("worktrees are found anywhere, and forcing one saves its work on a branch", () => {
+  const home = fakeHome()
+  const repo = `${home}/code/app`
+  mkdirSync(repo, { recursive: true })
+  const git = (dir: string, ...args: string[]) => execFileSync("git", ["-C", dir, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim()
+  git(repo, "init", "-q", "-b", "main")
+  git(repo, "config", "user.name", "t")
+  git(repo, "config", "user.email", "t@t")
+  writeFileSync(`${repo}/a.txt`, "one\n")
+  git(repo, "add", ".")
+  git(repo, "commit", "-q", "-m", "init")
+  // a failing hook must not block the save
+  writeFileSync(`${repo}/.git/hooks/pre-commit`, "#!/bin/sh\nexit 1\n", { mode: 0o755 })
+  const add = (path: string, ...args: string[]) => {
+    git(repo, "worktree", "add", "-q", ...args, path)
+    return path
+  }
+  // next to the repo, in a session temp folder, and outside the home folder
+  const near = add(`${home}/code/app-near`, "-b", "near")
+  const temp = add(`${home}/agent/proj/aaaaaaaa-1/scratchpad/temp`, "--detach")
+  const outside = mkdtempSync(`${tmpdir()}/sweep-out.`)
+  homes.push(outside)
+  const far = add(`${outside}/far`, "--detach")
+  const nested = add(`${home}/code/nested`, "-b", "nested")
+  const merging = add(`${home}/code/merging`, "-b", "merging")
+  const clean = add(`${home}/code/clean`, "-b", "clean")
+
+  writeFileSync(`${near}/a.txt`, "two\n")
+  writeFileSync(`${near}/new file.txt`, "new\n")
+  writeFileSync(`${temp}/t.txt`, "t\n")
+  git(far, "commit", "-q", "--no-verify", "--allow-empty", "-m", "off branch")
+  const farHead = git(far, "rev-parse", "HEAD")
+  mkdirSync(`${nested}/inner`)
+  git(`${nested}/inner`, "init", "-q")
+  writeFileSync(`${nested}/inner/x.txt`, "x\n")
+  writeFileSync(`${merging}/a.txt`, "mine\n")
+  git(merging, "commit", "-q", "--no-verify", "-am", "mine")
+  git(repo, "checkout", "-q", "-b", "theirs")
+  writeFileSync(`${repo}/a.txt`, "theirs\n")
+  git(repo, "commit", "-q", "--no-verify", "-am", "theirs")
+  assert.throws(() => git(merging, "merge", "theirs"))
+  // the session folder is old enough to go, if not for the unsaved work in it
+  execFileSync("find", [`${home}/agent`, "-exec", "touch", "-h", "-t", "202601010000", "{}", "+"])
+  put(home, "agent/proj/aaaaaaaa-1/scratchpad/blob", 21, 24 * 60)
+
+  const dry = sweep(home, "--dry-run").stdout
+  assert.match(dry, /~\/code\/app-near +kept, 2 uncommitted changes/)
+  assert.match(dry, /scratchpad\/temp +kept, 1 uncommitted changes/)
+  assert.match(dry, /\/far +kept, commits not on a branch/)
+  assert.match(dry, /~\/code\/clean +kept, used in the last 14d/)
+  assert.doesNotMatch(dry, /main checkout|claude tmp proj/)
+
+  // a plain apply touches no kept worktree, nor the session folder around one
+  assert.equal(sweep(home, "--apply").status, 0)
+  for (const wt of [near, temp, far, nested, merging, clean]) assert.ok(existsSync(wt), wt)
+
+  const only = (name: string) => sweep(home, "--apply", "--kept", "--only", name).stdout
+  assert.match(only("app-near"), /its changes are committed to near/)
+  assert.ok(!existsSync(near))
+  assert.equal(git(repo, "show", "near:a.txt"), "two")
+  assert.equal(git(repo, "show", "near:new file.txt"), "new")
+  assert.equal(git(repo, "log", "-1", "--format=%s", "near"), "WIP - Save uncommitted changes from app-near")
+
+  only("scratchpad/temp")
+  assert.ok(!existsSync(temp))
+  assert.equal(git(repo, "show", "sweep/temp:t.txt"), "t")
+  only("/far")
+  assert.ok(!existsSync(far))
+  assert.equal(git(repo, "rev-parse", "sweep/far"), farHead)
+
+  // work a commit can't hold is called out before it is lost
+  assert.match(sweep(home, "--dry-run", "--kept", "--only", "code/nested").stdout, /lost for good, they can't be committed: another git repo is inside/)
+  assert.match(sweep(home, "--dry-run", "--kept", "--only", "code/merging").stdout, /lost for good, they can't be committed: a merge or rebase is in progress/)
+  assert.ok(existsSync(`${nested}/inner/x.txt`))
+})
+
 test("bad options exit 1 with a hint", () => {
   const home = fakeHome()
   assert.equal(sweep(home, "--dry-run", "--sessions=0").status, 1)

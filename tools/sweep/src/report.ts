@@ -74,7 +74,7 @@ export async function reportClean(options: CleanOptions, apply: boolean) {
     console.log(paint.bold(options.only.length > 0 ? "no removable row matches --only" : "nothing sweep can reclaim on its own"))
   } else {
     console.log(`${paint.bold(paint.green(fmtKb(total)))} reclaimable in ${safe.length} items${options.only.length > 0 ? " matching --only" : ""}`)
-    if (options.only.length > 0) for (const item of safe) console.log(`  ${fmtKb(item.kb).padStart(6)}  ${item.detail}`)
+    if (options.only.length > 0) for (const item of safe) console.log(`  ${fmtKb(item.kb).padStart(6)}  ${item.detail}${item.force ? "  " + paint.dim(item.force.warning) : ""}`)
   }
   if (!options.builds && !options.all) {
     console.log(paint.dim("recent build output is kept, --builds includes it"))

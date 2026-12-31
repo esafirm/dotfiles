@@ -38,6 +38,7 @@ import {
   scratchDir,
   tilde,
 } from "./sys.ts"
+import { branchOf, findWorktrees, saveBlocker } from "./worktree.ts"
 
 export interface CleanOptions {
   days: number
@@ -90,8 +91,10 @@ interface WorktreeRow {
   path: string
   why: string
   main: string
-  /** For kept trees you may still remove: what it costs, and whether git needs --force. */
-  force: { warning: string; dirty: boolean } | null
+  /** Holds work that is on no branch yet. */
+  unsaved: boolean
+  /** For kept trees you may still remove: what happens to its work. save commits it to a branch, drop loses it. */
+  force: { warning: string; save: boolean; drop: boolean } | null
 }
 
 /** Runs `fn` over `inputs` n at a time and returns the results in input order. */
@@ -211,6 +214,9 @@ export async function scanClean(store: Store, options: CleanOptions) {
   // every path a process has open or runs in, for the idle checks
   let openPaths: string[] = []
 
+  // worktrees with work on no branch yet: a temp folder holding one stays
+  let unsavedTrees: string[] = []
+
   // The candidates (each `depth` levels under base) where nothing changed
   // since the marker, no socket lives (a running service) and no process has
   // anything open.
@@ -229,6 +235,7 @@ export async function scanClean(store: Store, options: CleanOptions) {
       lines(out).forEach(mark)
     }
     openPaths.forEach(mark)
+    unsavedTrees.forEach(mark)
     return cands.filter((c) => !busy.has(c))
   }
 
@@ -416,7 +423,7 @@ export async function scanClean(store: Store, options: CleanOptions) {
   }
 
   const verdict = async (wt: string): Promise<WorktreeRow> => {
-    const row: WorktreeRow = { removable: false, path: wt, why: "", main: "", force: null }
+    const row: WorktreeRow = { removable: false, path: wt, why: "", main: "", unsaved: false, force: null }
     const list = await run("git", ["-C", wt, "worktree", "list", "--porcelain"])
     row.main = (lines(list.out).find((line) => line.startsWith("worktree ")) ?? "").slice(9)
     const mainReal = row.main !== "" && isDir(row.main) ? realOr(row.main) : ""
@@ -432,7 +439,14 @@ export async function scanClean(store: Store, options: CleanOptions) {
     const dirty = lines(status.out).length
     if (dirty > 0) {
       row.why = `${dirty} uncommitted changes`
-      row.force = { warning: `its ${dirty} uncommitted changes are lost for good`, dirty: true }
+      row.unsaved = true
+      const blocker = await saveBlocker(wt)
+      if (blocker !== "") {
+        row.force = { warning: `its ${dirty} uncommitted changes are lost for good, they can't be committed: ${blocker}`, save: false, drop: true }
+      } else {
+        const branch = (await branchOf(wt)) || "a new sweep/ branch"
+        row.force = { warning: `its changes are committed to ${branch}, files git ignores are lost`, save: true, drop: false }
+      }
       return row
     }
     const head = await run("git", ["-C", wt, "rev-parse", "HEAD"])
@@ -444,11 +458,17 @@ export async function scanClean(store: Store, options: CleanOptions) {
     const refs = await run("git", ["-C", wt, "for-each-ref", "--contains", sha, "--count=1", "refs/heads", "refs/tags", "--format=%(refname)"])
     if (refs.out.trim() === "") {
       row.why = "commits not on a branch"
-      row.force = { warning: "its commits are on no branch, only the reflog keeps them after this", dirty: false }
+      row.unsaved = true
+      const blocker = await saveBlocker(wt)
+      if (blocker !== "") {
+        row.why += `, ${blocker}`
+        return row
+      }
+      row.force = { warning: "its commits move to a new sweep/ branch, files git ignores are lost", save: true, drop: false }
       return row
     }
     // from here on the commits are on a branch: it stays, only the checkout goes
-    row.force = { warning: "the branch and its commits stay, only the checkout goes", dirty: false }
+    row.force = { warning: "the branch and its commits stay, only the checkout goes", save: false, drop: false }
     const pr = await prCheck(wt, sha)
     if (pr.keep) {
       row.why = pr.note
@@ -468,17 +488,9 @@ export async function scanClean(store: Store, options: CleanOptions) {
     return row
   }
 
-  // exact, unlocked linked worktrees under the agent bases
+  // exact, unlocked linked worktrees
   const discoverWorktrees = async () => {
-    const bases = [".t3/worktrees", ".herdr/worktrees", ".claude/worktrees", ".codex/worktrees", ".local/share/opencode/worktree", ".local/share/opencode/worktrees"]
-    const cands: string[] = []
-    for (const b of bases) {
-      for (const wt of children(`${HOME}/${b}`, visible)) {
-        if (!isDirFollow(wt)) continue
-        cands.push(wt)
-        cands.push(...children(wt, visible).filter(isDirFollow))
-      }
-    }
+    const cands = await findWorktrees(HOME, options.roots)
     const found = await ordered(cands, 8, async (wt) => {
       const { code, out } = await run("git", ["-C", wt, "rev-parse", "--show-toplevel", "--absolute-git-dir"])
       if (code !== 0) return null
@@ -503,6 +515,8 @@ export async function scanClean(store: Store, options: CleanOptions) {
   const worktreeRows = await ordered(await discoverWorktrees(), 8, (wt) => verdict(wt))
   const wtRows = worktreeRows.filter((row): row is WorktreeRow => row !== null)
   const keptTrees = wtRows.filter((row) => !row.removable).map((row) => row.path)
+  const goingTrees = wtRows.filter((row) => row.removable).map((row) => row.path)
+  unsavedTrees = wtRows.filter((row) => row.unsaved).map((row) => row.path)
   const wtSizes = ordered(wtRows, 4, async (row) => (row.removable || row.force ? kb(row.path) : 0))
 
   section("system caches")
@@ -592,6 +606,9 @@ export async function scanClean(store: Store, options: CleanOptions) {
       }
     }
   }
+
+  // a worktree under a root is walked twice, and one that goes takes its build output along
+  const buildDirs = [...new Set(projDirs)].filter((path) => !goingTrees.some((wt) => path.startsWith(wt + "/")))
 
   // a Gradle version is "in use" when a wrapper in one of the roots asks for it
   const referenced = new Set<string>()
@@ -711,7 +728,7 @@ export async function scanClean(store: Store, options: CleanOptions) {
     /** A login or key inside, so the folder stays. */
     secret: string
   }
-  const projectRows = await ordered(projDirs, 6, async (d): Promise<Found[]> => {
+  const projectRows = await ordered(buildDirs, 6, async (d): Promise<Found[]> => {
     const found: Found[] = []
     if (d.endsWith("/.gradle")) {
       for (const sub of children(d, (name) => name === "configuration-cache" || digits(name))) {
@@ -831,7 +848,7 @@ export async function scanClean(store: Store, options: CleanOptions) {
 
   section("worktrees")
   if (wtRows.length === 0) {
-    note("no agent worktrees found")
+    note("no worktrees found")
   } else {
     const sizes = await wtSizes
     wtRows.forEach((row, i) => {
@@ -840,7 +857,7 @@ export async function scanClean(store: Store, options: CleanOptions) {
         plan(size, tilde(row.path), row.why, { type: "worktree", main: row.main, path: row.path }, row.path)
       } else {
         const force = row.force
-          ? { action: { type: "worktree" as const, main: row.main, path: row.path, force: row.force.dirty }, warning: row.force.warning }
+          ? { action: { type: "worktree" as const, main: row.main, path: row.path, force: row.force.drop, save: row.force.save }, warning: row.force.warning }
           : undefined
         keep(size, tilde(row.path), row.why, row.path, force)
       }

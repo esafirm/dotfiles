@@ -41,15 +41,21 @@ build cache ranges, can still be picked after a confirm. Every confirm opens
 on No. Analyze and uninstall move things to the Trash. Every removal is logged
 to ~/.local/state/sweep/history.log.
 
-Worktrees under ~/.t3, ~/.herdr, ~/.claude, ~/.codex and ~/.local/share/opencode
-are scanned too. Clean ones whose commits are on a branch can go. On GitHub the
-latest commit must be a PR head: merged or closed goes now, ready for review
-after --older-than days, drafts stay. $TMPDIR entries and Chrome's leftover app
-copies go once untouched for 4 hours and not open in any process, Claude
-session temp once idle for a day, or --sessions hours. Build output, web builds
-like .next, Rust target folders and Gradle transforms included, keeps the age
-cutoff unless --builds is passed, so run that when no build is in progress. A build folder with a login or key in it, or with
-files git tracks, stays. Claude and Codex transcripts go after --older-than days,
+Git worktrees are listed wherever they are, for every repo up to 6 folders deep
+in your home folder or a --root. Clean ones whose commits are on a branch can go.
+On GitHub the latest commit must be a PR head: merged or closed goes now, ready
+for review after --older-than days, drafts stay. Picking a kept worktree with
+changes commits them to its branch, or to a new sweep/ branch when it is on none,
+then removes the checkout. To do that for one worktree without the app:
+sweep --apply --kept --only NAME
+
+$TMPDIR entries and Chrome's leftover app copies go once untouched for 4 hours
+and not open in any process, Claude session temp once idle for a day, or
+--sessions hours. A temp folder holding a worktree with unsaved work stays.
+Build output, web builds like .next, Rust target folders and Gradle transforms
+included, keeps the age cutoff unless --builds is passed, so run that when no
+build is in progress. A build folder with a login or key in it, or with files
+git tracks, stays. Claude and Codex transcripts go after --older-than days,
 at least one, and those sessions can't be resumed after.`
 
 function fail(message: string): never {

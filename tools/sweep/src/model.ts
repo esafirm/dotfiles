@@ -14,8 +14,9 @@ export type Action =
   // entries last used before marker, and after `after` when given
   | { type: "build_cache"; dir: string; marker: string; after?: string }
   | { type: "jdk_archives"; dir: string }
-  // force: also when the checkout has changes, only for rows you forced
-  | { type: "worktree"; main: string; path: string; force?: boolean }
+  // only for rows you forced. save: commit its changes to a branch first.
+  // force: drop its changes, when they can't be saved
+  | { type: "worktree"; main: string; path: string; force?: boolean; save?: boolean }
   | { type: "launch_agent"; path: string }
   // runs on the terminal after the screen closes, so sudo can ask
   | { type: "cmd"; argv: string[] }
