@@ -55,8 +55,9 @@ sweep --apply --kept --only NAME
 $TMPDIR entries and Chrome's leftover app copies go once untouched for 4 hours
 and not open in any process, Claude session temp once idle for a day, or
 --sessions hours. A temp folder holding a worktree with unsaved work stays.
-Recent build output is one kept row per project. Antigravity scratch files go
-once a session is idle for --older-than days, its conversation stays.
+Recent build output is one kept row per project. Antigravity scratch files
+stay too, since they can hold traces no build brings back. Pick that row once a
+session is idle for --older-than days, its conversation stays.
 Build output, web builds like .next, Rust target folders and Gradle transforms
 included, keeps the age cutoff unless --builds is passed, so run that when no
 build is in progress. A build folder with a login or key in it, or with files

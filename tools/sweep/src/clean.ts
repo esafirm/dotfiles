@@ -400,7 +400,8 @@ export async function scanClean(store: Store, options: CleanOptions) {
   }
 
   // Antigravity keeps each session's scratch files in brain/SESSION/scratch, next to the
-  // conversation. Only the scratch files go, once the whole session is past the cutoff.
+  // conversation. They can be traces or recordings no build brings back, so they stay
+  // unless picked, and can only be picked once the whole session is past the cutoff.
   const scanAntigravity = async () => {
     // --all and --older-than 0 must not reach running sessions
     const old = marker("antigravity-marker", daysAgo(Math.max(1, options.days)))
@@ -422,7 +423,10 @@ export async function scanClean(store: Store, options: CleanOptions) {
       const paths = big.filter((s) => !repos.has(s))
       const size = paths.reduce((sum, s) => sum + (sizes.get(s) ?? 0), 0)
       if (size >= 10240) {
-        plan(size, "antigravity scratch files", `${paths.length} sessions untouched ${Math.max(1, options.days)}d, conversations stay`, { type: "rm_list", paths, marker: old.path }, brain)
+        keep(size, "antigravity scratch files", `${paths.length} sessions untouched ${Math.max(1, options.days)}d, may hold traces or notes`, brain, {
+          action: { type: "rm_list", paths, marker: old.path },
+          warning: "files the agent saved there, like traces and recordings, can't be recreated. conversations stay",
+        })
       }
     }
   }

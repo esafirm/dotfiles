@@ -330,7 +330,7 @@ test("a build folder with a checkout deep inside stays, old or recent, and says 
   for (const name of ["old", "recent"]) assert.ok(existsSync(`${home}/Documents/oss/${name}/build/engine/godot/.git/HEAD`), name)
 })
 
-test("old agent scratch, usage stats, logs and sdk leftovers go, build scans and conversations stay", () => {
+test("usage stats, logs and sdk leftovers go, agent scratch and build scans stay unless named", () => {
   const home = fakeHome()
   const old = 24 * 60
   const agy = ".t3/userdata/providers/antigravity/abc/antigravity-acp"
@@ -351,7 +351,7 @@ test("old agent scratch, usage stats, logs and sdk leftovers go, build scans and
   put(home, ".cache/firebase/firebase-debug.log", 11, 1)
 
   const dry = sweep(home, "--dry-run").stdout
-  assert.match(dry, /11M {2}antigravity scratch files +1 sessions untouched 14d, conversations stay/)
+  assert.match(dry, /antigravity scratch files +kept, 1 sessions untouched 14d, may hold traces or notes/)
   assert.match(dry, /antigravity scratch repo +kept, holds a git repo, check by hand/)
   assert.match(dry, /old build scans +kept, 1 files older than 14d, maybe never uploaded/)
   // a log some process has open is no use to delete
@@ -363,12 +363,16 @@ test("old agent scratch, usage stats, logs and sdk leftovers go, build scans and
     closeSync(fd)
   }
   assert.equal(sweep(home, "--apply").status, 0)
-  for (const gone of [`${agy}/brain/idle/scratch`, ".android/metrics/spool/old.trk", "sdk/.temp/PackageOperation01", ".cache/firebase/firebase-debug.log"]) {
+  for (const gone of [".android/metrics/spool/old.trk", "sdk/.temp/PackageOperation01", ".cache/firebase/firebase-debug.log"]) {
     assert.ok(!existsSync(`${home}/${gone}`), gone)
   }
-  for (const kept of [`${agy}/brain/idle/plan.md`, `${agy}/conversations/idle.db`, `${agy}/brain/talking/scratch/blob`, `${agy}/brain/busy/scratch/blob`, `${agy}/brain/repo/scratch/blob`, ".android/metrics/spool/new.trk", "sdk/.temp/PackageOperation02/unzip/blob", ".gradle/build-scan-data/spool/old.scan"]) {
+  for (const kept of [`${agy}/brain/idle/scratch/blob`, `${agy}/brain/idle/plan.md`, `${agy}/conversations/idle.db`, `${agy}/brain/talking/scratch/blob`, `${agy}/brain/busy/scratch/blob`, `${agy}/brain/repo/scratch/blob`, ".android/metrics/spool/new.trk", "sdk/.temp/PackageOperation02/unzip/blob", ".gradle/build-scan-data/spool/old.scan"]) {
     assert.ok(existsSync(`${home}/${kept}`), kept)
   }
+  sweep(home, "--apply", "--kept", "--only", "antigravity scratch")
+  assert.ok(!existsSync(`${home}/${agy}/brain/idle/scratch`))
+  for (const kept of ["idle/plan.md", "talking/scratch/blob", "busy/scratch/blob", "repo/scratch/blob"]) assert.ok(existsSync(`${home}/${agy}/brain/${kept}`), kept)
+  assert.ok(existsSync(`${home}/.gradle/build-scan-data/spool/old.scan`))
   sweep(home, "--apply", "--kept", "--only", "old build scans")
   assert.ok(!existsSync(`${home}/.gradle/build-scan-data/spool/old.scan`))
   assert.ok(existsSync(`${home}/.gradle/build-scan-data/4.0/lib.jar`))
