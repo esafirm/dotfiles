@@ -29,6 +29,7 @@ Clean options (sweep [clean] ...):
   --downloads                 include old installers from ~/Downloads
   --containers                also scan sandboxed app caches (slow)
   --sessions[=N]              pick agent session temp idle for N hours (default: 4)
+  --worktrees                 with --dry-run or --apply: also remove worktrees that can go
   --only TEXT                 with --dry-run or --apply: only rows whose name or path
                               contains TEXT (repeatable)
   --kept                      with --only: also remove matching kept rows that the app
@@ -43,6 +44,8 @@ to ~/.local/state/sweep/history.log.
 
 Git worktrees are listed wherever they are, for every repo up to 6 folders deep
 in your home folder or a --root. Clean ones whose commits are on a branch can go.
+They start picked in the app, --apply leaves them unless --worktrees is passed.
+Files git ignores go with a worktree, so ones no build brings back are named.
 On GitHub the latest commit must be a PR head: merged or closed goes now, ready
 for review after --older-than days, drafts stay. Picking a kept worktree with
 changes commits them to its branch, or to a new sweep/ branch when it is on none,
@@ -52,6 +55,8 @@ sweep --apply --kept --only NAME
 $TMPDIR entries and Chrome's leftover app copies go once untouched for 4 hours
 and not open in any process, Claude session temp once idle for a day, or
 --sessions hours. A temp folder holding a worktree with unsaved work stays.
+Recent build output is one kept row per project. Antigravity scratch files go
+once a session is idle for --older-than days, its conversation stays.
 Build output, web builds like .next, Rust target folders and Gradle transforms
 included, keeps the age cutoff unless --builds is passed, so run that when no
 build is in progress. A build folder with a login or key in it, or with files
@@ -111,6 +116,7 @@ async function main(): Promise<number> {
   const options: CleanOptions = defaultCleanOptions()
   let mode = "auto"
   let analyzePath = ""
+  let worktrees = false
   while (args.length > 0) {
     const arg = args.shift()!
     if (arg === "-h" || arg === "--help") {
@@ -138,6 +144,8 @@ async function main(): Promise<number> {
     } else if (arg === "--sessions" || arg.startsWith("--sessions=")) {
       options.sessionHours = arg.includes("=") ? number(arg.slice(11), "--sessions=") : 4
       if (options.sessionHours < 1) fail("--sessions= needs at least 1 hour")
+    } else if (arg === "--worktrees") {
+      worktrees = true
     } else if (arg === "--kept") {
       options.kept = true
     } else if (arg === "--only" || arg.startsWith("--only=")) {
@@ -161,6 +169,8 @@ async function main(): Promise<number> {
 
   const terminal = process.stdin.isTTY === true && process.stdout.isTTY === true
   if (mode === "auto") mode = terminal ? "pick" : "dry"
+  // the app asks before it deletes, the plain modes don't
+  options.worktrees = worktrees || mode === "pick"
   if (options.kept && options.only.length === 0) fail("--kept needs --only")
   if (options.only.length > 0 && (tab !== "clean" || mode === "pick")) fail("--only needs --dry-run or --apply")
   if (tab === "clean" && mode !== "pick") {

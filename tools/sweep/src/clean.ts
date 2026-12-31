@@ -37,8 +37,9 @@ import {
   shortDate,
   scratchDir,
   tilde,
+  within,
 } from "./sys.ts"
-import { branchOf, findWorktrees, saveBlocker } from "./worktree.ts"
+import { branchOf, findWorktrees, ignoredFiles, saveBlocker } from "./worktree.ts"
 
 export interface CleanOptions {
   days: number
@@ -55,6 +56,8 @@ export interface CleanOptions {
   only: string[]
   /** With only: matching kept rows that can be forced go too. */
   kept: boolean
+  /** Worktrees that can go are removed. Off, they are kept rows. */
+  worktrees: boolean
   roots: string[]
 }
 
@@ -71,6 +74,7 @@ export function defaultCleanOptions(): CleanOptions {
     sessionHours: 24,
     only: [],
     kept: false,
+    worktrees: true,
     roots: [`${HOME}/Documents/bandlab`, `${HOME}/Documents/oss`, `${HOME}/Documents/nolambda`, `${HOME}/AndroidStudioProjects`],
   }
   return options
@@ -95,6 +99,8 @@ interface WorktreeRow {
   unsaved: boolean
   /** For kept trees you may still remove: what happens to its work. save commits it to a branch, drop loses it. */
   force: { warning: string; save: boolean; drop: boolean } | null
+  /** Files git ignores that no build brings back. */
+  lost: string
 }
 
 /** Runs `fn` over `inputs` n at a time and returns the results in input order. */
@@ -130,10 +136,18 @@ export async function scanClean(store: Store, options: CleanOptions) {
     store.status = name
     store.changed()
   }
+  // Measuring a few huge folders takes longer than the rest of the scan and slows it down, so
+  // that waits until everything else is listed. `measure` returns a function that adds the rows.
+  const later: { name: string; measure: () => Promise<() => void> }[] = []
+  const defer = (name: string, measure: () => Promise<() => void>) => {
+    store.open.add(name)
+    if (!store.sections.includes(name)) store.sections.push(name)
+    later.push({ name, measure })
+  }
   const note = (label: string, reason = "") => {
     addItem(store, cur, { kind: "note", kb: 0, label, reason, detail: "", action: null })
   }
-  const keep = (size: number, label: string, reason: string, detail = "", force?: { action: Action; warning: string }) => {
+  const keep = (size: number, label: string, reason: string, detail = "", force?: { action: Action; warning: string; lost?: string }) => {
     addItem(store, cur, { kind: "keep", kb: size, label, reason, detail, action: null, force })
   }
   const plan = (size: number, label: string, reason: string, action: Action, detail: string) => {
@@ -385,6 +399,34 @@ export async function scanClean(store: Store, options: CleanOptions) {
     }
   }
 
+  // Antigravity keeps each session's scratch files in brain/SESSION/scratch, next to the
+  // conversation. Only the scratch files go, once the whole session is past the cutoff.
+  const scanAntigravity = async () => {
+    // --all and --older-than 0 must not reach running sessions
+    const old = marker("antigravity-marker", daysAgo(Math.max(1, options.days)))
+    const homes = [...children(`${HOME}/.t3/userdata/providers/antigravity`, visible).map((d) => `${d}/antigravity-acp`), `${HOME}/.gemini/antigravity-cli`]
+    for (const home of homes) {
+      const brain = realOr(`${home}/brain`)
+      if (brain === "") continue
+      const used = (id: string) => Math.max(...["db", "db-wal", "pb"].map((ext) => mtime(`${home}/conversations/${id}.${ext}`)))
+      const sessions = children(brain, visible).filter((s) => isDir(`${s}/scratch`) && !oddName(s) && used(base(s)) <= old.ms)
+      if (sessions.length === 0) continue
+      const idle = (await idleFilter(sessions, old, brain, 1)).map((s) => `${s}/scratch`)
+      if (idle.length === 0) continue
+      const sizes = await kbEach(idle)
+      const big = idle.filter((s) => (sizes.get(s) ?? 0) >= 1024)
+      if (big.length === 0) continue
+      // a repo in there may hold commits that are nowhere else
+      const repos = within(big, lines((await run("find", [...big, "-name", ".git", "-print", "-prune"])).out))
+      for (const s of big.filter((path) => repos.has(path))) keep(sizes.get(s) ?? 0, `antigravity scratch ${base(parent(s)).slice(0, 8)}`, "holds a git repo, check by hand", s)
+      const paths = big.filter((s) => !repos.has(s))
+      const size = paths.reduce((sum, s) => sum + (sizes.get(s) ?? 0), 0)
+      if (size >= 10240) {
+        plan(size, "antigravity scratch files", `${paths.length} sessions untouched ${Math.max(1, options.days)}d, conversations stay`, { type: "rm_list", paths, marker: old.path }, brain)
+      }
+    }
+  }
+
   // --- Worktrees -----------------------------------------------------------------
   // Clean ones whose commits are on a branch can go. On GitHub the latest
   // commit must be a PR head: merged or closed goes now, ready for review after
@@ -423,7 +465,15 @@ export async function scanClean(store: Store, options: CleanOptions) {
   }
 
   const verdict = async (wt: string): Promise<WorktreeRow> => {
-    const row: WorktreeRow = { removable: false, path: wt, why: "", main: "", unsaved: false, force: null }
+    const row = await judge(wt)
+    if (!row.force) return row
+    const files = await ignoredFiles(wt)
+    row.lost = files.slice(0, 3).join(", ") + (files.length > 3 ? ` and ${files.length - 3} more` : "")
+    return row
+  }
+
+  const judge = async (wt: string): Promise<WorktreeRow> => {
+    const row: WorktreeRow = { removable: false, path: wt, why: "", main: "", unsaved: false, force: null, lost: "" }
     const list = await run("git", ["-C", wt, "worktree", "list", "--porcelain"])
     row.main = (lines(list.out).find((line) => line.startsWith("worktree ")) ?? "").slice(9)
     const mainReal = row.main !== "" && isDir(row.main) ? realOr(row.main) : ""
@@ -445,7 +495,7 @@ export async function scanClean(store: Store, options: CleanOptions) {
         row.force = { warning: `its ${dirty} uncommitted changes are lost for good, they can't be committed: ${blocker}`, save: false, drop: true }
       } else {
         const branch = (await branchOf(wt)) || "a new sweep/ branch"
-        row.force = { warning: `its changes are committed to ${branch}, files git ignores are lost`, save: true, drop: false }
+        row.force = { warning: `its changes are committed to ${branch}`, save: true, drop: false }
       }
       return row
     }
@@ -464,7 +514,7 @@ export async function scanClean(store: Store, options: CleanOptions) {
         row.why += `, ${blocker}`
         return row
       }
-      row.force = { warning: "its commits move to a new sweep/ branch, files git ignores are lost", save: true, drop: false }
+      row.force = { warning: "its commits move to a new sweep/ branch", save: true, drop: false }
       return row
     }
     // from here on the commits are on a branch: it stays, only the checkout goes
@@ -510,14 +560,13 @@ export async function scanClean(store: Store, options: CleanOptions) {
   store.changed()
 
   // Verdicts come first, so the Gradle and build output scans skip trees that
-  // may go away. Only removable trees get a size, in the background: du over a
-  // big checkout takes seconds.
+  // may go away.
   const worktreeRows = await ordered(await discoverWorktrees(), 8, (wt) => verdict(wt))
   const wtRows = worktreeRows.filter((row): row is WorktreeRow => row !== null)
-  const keptTrees = wtRows.filter((row) => !row.removable).map((row) => row.path)
-  const goingTrees = wtRows.filter((row) => row.removable).map((row) => row.path)
+  const going = (row: WorktreeRow) => row.removable && options.worktrees
+  const keptTrees = wtRows.filter((row) => !going(row)).map((row) => row.path)
+  const goingTrees = wtRows.filter(going).map((row) => row.path)
   unsavedTrees = wtRows.filter((row) => row.unsaved).map((row) => row.path)
-  const wtSizes = ordered(wtRows, 4, async (row) => (row.removable || row.force ? kb(row.path) : 0))
 
   section("system caches")
   await sweepCacheRoot(`${HOME}/Library/Caches`, "app cache")
@@ -541,6 +590,14 @@ export async function scanClean(store: Store, options: CleanOptions) {
   openPaths = lines((await run("lsof", ["-nP", "-Fn"])).out)
     .filter((line) => line.startsWith("n"))
     .map((line) => line.slice(1))
+  await reportFiles(`${HOME}/.android/metrics/spool`, "android studio usage stats")
+  // Firebase tools append to one log forever. A log a process has open frees nothing when deleted.
+  const fireLog = realOr(`${HOME}/.cache/firebase/firebase-debug.log`)
+  if (fireLog !== "" && !store.items.some((item) => item.detail === `${HOME}/.cache/firebase`)) {
+    const size = await kb(fireLog)
+    if (size >= 10240 && openPaths.includes(fireLog)) keep(size, "firebase debug log", "open in a running process, quit it first", fireLog)
+    else if (size >= 10240) plan(size, "firebase debug log", "firebase starts a new one", { type: "rm", path: fireLog }, fireLog)
+  }
   await scanTemp()
   await scanClones()
   await scanAgentTmp()
@@ -625,6 +682,22 @@ export async function scanClean(store: Store, options: CleanOptions) {
   }
   const digits = (name: string) => /^[0-9]/.test(name)
 
+  // extracted dependencies of the versions still in use, rebuilt by the next build
+  if (referenced.size > 0) {
+    defer("gradle", async () => {
+      const dirs = children(`${HOME}/.gradle/caches`, digits).filter((d) => referenced.has(base(d)) && isDir(`${d}/transforms`))
+      const rows = await ordered(dirs, 1, async (d) => ({ transforms: `${d}/transforms`, v: base(d), size: await kbWide(`${d}/transforms`), old: await staleBuild(`${d}/transforms`) }))
+      return () => {
+        for (const row of rows) {
+          if (row === null || row.size < 10240) continue
+          const { transforms, v, size } = row
+          if (running.has(v)) keep(size, `gradle ${v} transforms`, "a daemon uses it, gradlew --stop", transforms)
+          else if (row.old) plan(size, `gradle ${v} transforms`, "the next build recreates it", { type: "rm", path: transforms }, transforms)
+          else keep(size, `gradle ${v} transforms`, `used in the last ${options.days}d, sweep --builds`, transforms, { action: { type: "rm", path: transforms }, warning: "the next build with this Gradle is slower" })
+        }
+      }
+    })
+  }
   if (referenced.size === 0) {
     note("no gradle-wrapper.properties under the roots, skipped", "(pass --root to point at your projects)")
   } else {
@@ -646,17 +719,6 @@ export async function scanClean(store: Store, options: CleanOptions) {
       } else {
         await report(d, `gradle ${v} distribution`, "no project uses it")
       }
-    }
-    // extracted dependencies of the versions still in use, rebuilt by the next build
-    for (const d of children(`${HOME}/.gradle/caches`, digits)) {
-      const transforms = `${d}/transforms`
-      const v = base(d)
-      if (!referenced.has(v) || !isDir(transforms)) continue
-      const size = await kbWide(transforms)
-      if (size < 10240) continue
-      if (running.has(v)) keep(size, `gradle ${v} transforms`, "a daemon uses it, gradlew --stop", transforms)
-      else if (await staleBuild(transforms)) plan(size, `gradle ${v} transforms`, "the next build recreates it", { type: "rm", path: transforms }, transforms)
-      else keep(size, `gradle ${v} transforms`, `used in the last ${options.days}d, sweep --builds`, transforms, { action: { type: "rm", path: transforms }, warning: "the next build with this Gradle is slower" })
     }
     // build cache entries, one row per last-used range. Gradle touches an entry each
     // time it is used, so mtime is "last used". Ranges past the cutoff start picked,
@@ -720,29 +782,50 @@ export async function scanClean(store: Store, options: CleanOptions) {
     }
   }
 
+  // scans Gradle could not upload yet
+  const scans = `${HOME}/.gradle/build-scan-data`
+  if (isDir(scans)) {
+    const rows = lines((await run("find", [scans, "-type", "f", "-name", "*.scan", "!", "-newer", M.path, "-exec", "du", "-sk", "{}", "+"])).out)
+    const size = rows.reduce((sum, row) => sum + (parseInt(row, 10) || 0), 0)
+    if (size >= 10240) {
+      keep(size, "old build scans", `${rows.length} files older than ${options.days}d, maybe never uploaded`, scans, {
+        action: { type: "old_files", dir: scans, marker: M.path, name: "*.scan" },
+        warning: "scans that were never uploaded can't be opened on the scan server",
+      })
+    }
+  }
+
   section("project artifacts")
   interface Found {
     path: string
     size: number
     reason: string
-    /** A login or key inside, so the folder stays. */
+    /** A git repo, login or key inside, so the folder stays. */
     secret: string
   }
+  const recent: string[] = []
   const projectRows = await ordered(buildDirs, 6, async (d): Promise<Found[]> => {
     const found: Found[] = []
     if (d.endsWith("/.gradle")) {
       for (const sub of children(d, (name) => name === "configuration-cache" || digits(name))) {
-        if (!isDir(sub) || referenced.has(base(sub)) || !(await staleBuild(sub))) continue
+        if (!isDir(sub) || referenced.has(base(sub))) continue
+        if (!(await staleBuild(sub))) {
+          if (!digits(base(sub))) recent.push(sub)
+          continue
+        }
         const size = await kb(sub)
         if (size >= 10240) found.push({ path: sub, size, reason: "project cache", secret: "" })
       }
       return found
     }
     // cheap recency check first: most build dirs are recent and stop here
-    if (!(await staleBuild(d))) return found
+    if (!(await staleBuild(d))) {
+      recent.push(d)
+      return found
+    }
     // never delete a checkout, even one named build
     if (exists(`${d}/.git`)) return found
-    if ((await run("find", [d, "-maxdepth", "2", "-name", ".git", "-print", "-quit"])).out !== "") return found
+    const repo = (await run("find", [d, "-maxdepth", "3", "-name", ".git", "-print", "-quit"])).out !== ""
     // nor one with files git tracks
     if ((await run("git", ["-C", parent(d), "ls-files", "--", base(d)])).out !== "") return found
     const web = WEB_BUILDS.includes(base(d))
@@ -752,7 +835,7 @@ export async function scanClean(store: Store, options: CleanOptions) {
     const size = await kb(d)
     if (size < 10240) return found
     const secrets = SECRETS.flatMap((name, i) => (i === 0 ? ["-name", name] : ["-o", "-name", name]))
-    const secret = lines((await run("find", [d, "-maxdepth", "3", "-type", "f", "(", ...secrets, ")", "-print", "-quit"])).out)[0]
+    const secret = repo ? "a git repo" : lines((await run("find", [d, "-maxdepth", "3", "-type", "f", "(", ...secrets, ")", "-print", "-quit"])).out)[0]
     found.push({ path: d, size, reason: web ? "web build output" : cargo ? "cargo build output" : "build output", secret: secret === undefined ? "" : base(secret) })
     return found
   })
@@ -762,6 +845,58 @@ export async function scanClean(store: Store, options: CleanOptions) {
       else plan(row.size, tilde(row.path), row.reason, { type: "rm", path: row.path }, row.path)
     }
   }
+  // Build output still in use: one kept row per checkout, with the same checks as above
+  const RECENT = marker("recent-marker", now)
+  const checkoutOf = (path: string): { dir: string; git: boolean } => {
+    for (let dir = parent(path); dir.length > 1 && dir !== HOME; dir = parent(dir)) {
+      if (exists(`${dir}/.git`)) return { dir, git: true }
+    }
+    const root = walks.map((walk) => walk.root).filter((dir) => path.startsWith(dir + "/")).sort((a, b) => b.length - a.length)[0] ?? parent(path)
+    const rest = path.slice(root.length + 1).split("/")
+    return { dir: rest.length > 1 ? `${root}/${rest[0]!}` : root, git: false }
+  }
+  const checkouts = new Map<string, { git: boolean; paths: string[] }>()
+  for (const path of recent.sort()) {
+    const { dir, git } = checkoutOf(path)
+    const group = checkouts.get(dir) ?? { git, paths: [] }
+    group.paths.push(path)
+    checkouts.set(dir, group)
+  }
+  if (checkouts.size > 0) defer("project artifacts", async () => {
+    const recentRows = await ordered([...checkouts], 4, async ([dir, group]) => {
+      const blocked: { path: string; size: number; why: string }[] = []
+      const inside: string[] = openPaths.filter((path) => path.startsWith(dir + "/"))
+      const names = SECRETS.flatMap((name, i) => (i === 0 ? ["-name", name] : ["-o", "-name", name]))
+      for (let i = 0; i < group.paths.length; i += 400) {
+        const batch = group.paths.slice(i, i + 400)
+        const held = await run("find", [...batch, "-maxdepth", "3", "(", "-name", ".git", "-o", "-type", "f", "(", ...names, ")", ")", "-print"])
+        const files = lines(held.out)
+        inside.push(...files)
+        for (const path of within(batch, files)) {
+          const file = files.find((name) => name.startsWith(path + "/")) ?? ""
+          blocked.push({ path, size: await kb(path), why: base(file) === ".git" ? "a git repo" : base(file) })
+        }
+        if (!group.git) continue
+        const tracked = await run("git", ["-C", dir, "ls-files", "-z", "--", ...batch.map((path) => path.slice(dir.length + 1))])
+        if (tracked.code !== 0) return null
+        for (const file of tracked.out.split("\0")) if (file !== "") inside.push(`${dir}/${file}`)
+      }
+      const held = within(group.paths, inside)
+      const paths = group.paths.filter((path) => !held.has(path))
+      return { dir, paths, size: await kbMany(paths), blocked }
+    })
+    return () => {
+      for (const row of recentRows) {
+        if (row === null) continue
+        for (const { path, size, why } of row.blocked) if (size >= 10240) keep(size, tilde(path), `holds ${why}, check by hand`, path)
+        if (row.size < 10240) continue
+        keep(row.size, `${tilde(row.dir)} build output`, `${row.paths.length} folders used in the last ${options.days}d, sweep --builds`, row.dir, {
+          action: { type: "rm_list", paths: row.paths, marker: RECENT.path },
+          warning: "the next build there starts from scratch",
+        })
+      }
+    }
+  })
 
   section("android")
   for (const avd of children(`${HOME}/.android/avd`, (name) => name.endsWith(".avd"))) {
@@ -769,6 +904,14 @@ export async function scanClean(store: Store, options: CleanOptions) {
     if (isDir(d) && (await staleBuild(d))) await report(d, tilde(d), "cold boot recreates it")
   }
   await report(`${HOME}/.android/cache`, "android sdk temp cache")
+  // what an interrupted SDK install left behind
+  const sdkTemp = realOr(`${sdk}/.temp`)
+  const installs = sdkTemp === "" ? [] : children(sdkTemp, visible).filter((d) => isDir(d) && mtime(d) <= M.ms)
+  if (installs.length > 0) {
+    const idle = await idleFilter(installs, M, sdkTemp, 1)
+    const size = await kbMany(idle)
+    if (size >= 1024) plan(size, "sdk install leftovers", `${idle.length} untouched ${options.days}d`, { type: "rm_list", paths: idle, marker: M.path }, sdkTemp)
+  }
   // NDK versions no project pins. AGP downloads a missing NDK on the next
   // build, so the newest one stays as a fallback.
   if (isDir(`${sdk}/ndk`) && referenced.size > 0) {
@@ -830,6 +973,7 @@ export async function scanClean(store: Store, options: CleanOptions) {
   }
   await sweepCacheRoot(`${HOME}/.t3/caches`, "t3 cache", rebuilt)
   await scanTranscripts()
+  await scanAntigravity()
   await reportFiles(`${HOME}/.local/share/opencode/log`, "opencode logs")
   const ocSnapshots = `${HOME}/.local/share/opencode/snapshot`
   if (isDir(ocSnapshots)) {
@@ -850,16 +994,20 @@ export async function scanClean(store: Store, options: CleanOptions) {
   if (wtRows.length === 0) {
     note("no worktrees found")
   } else {
-    const sizes = await wtSizes
-    wtRows.forEach((row, i) => {
-      const size = sizes[i] ?? 0
-      if (row.removable) {
-        plan(size, tilde(row.path), row.why, { type: "worktree", main: row.main, path: row.path }, row.path)
-      } else {
-        const force = row.force
-          ? { action: { type: "worktree" as const, main: row.main, path: row.path, force: row.force.drop, save: row.force.save }, warning: row.force.warning }
-          : undefined
-        keep(size, tilde(row.path), row.why, row.path, force)
+    defer("worktrees", async () => {
+      const sizes = await ordered(wtRows, 4, async (row) => (row.removable || row.force ? kbWide(row.path) : 0))
+      return () => {
+        wtRows.forEach((row, i) => {
+          const size = sizes[i] ?? 0
+          if (going(row)) {
+            plan(size, tilde(row.path), row.why + (row.lost ? `, also removes ${row.lost}` : ""), { type: "worktree", main: row.main, path: row.path }, row.path)
+          } else {
+            const force = row.force
+              ? { action: { type: "worktree" as const, main: row.main, path: row.path, force: row.force.drop, save: row.force.save }, warning: row.force.warning, lost: row.lost }
+              : undefined
+            keep(size, tilde(row.path), row.why + (row.removable ? ", sweep --worktrees" : ""), row.path, force)
+          }
+        })
       }
     })
   }
@@ -970,6 +1118,16 @@ export async function scanClean(store: Store, options: CleanOptions) {
     if (!mounts.split("\n").some((line) => line.includes(`on ${vol} (`) && line.includes("read-only"))) continue
     cmd(await kb(vol), `mounted image ${base(vol)}`, `hdiutil detach "${vol}"`, ["hdiutil", "detach", vol])
   }
+
+  store.status = "the biggest folders"
+  store.changed()
+  await pool(later, 3, async ({ name, measure }) => {
+    const add = await measure()
+    cur = name
+    add()
+    store.open.delete(name)
+    store.changed()
+  })
 
   store.status = ""
   store.scanning = false

@@ -121,6 +121,8 @@ test("clean: kept rows go only after their own confirm", async () => {
   git("-C", repo, "commit", "-q", "--allow-empty", "-m", "init")
   git("-C", repo, "worktree", "add", "-q", "-b", "wip", wt)
   writeFileSync(`${wt}/notes.txt`, "unsaved")
+  writeFileSync(`${repo}/.git/info/exclude`, "local.properties\n")
+  writeFileSync(`${wt}/local.properties`, "sdk.dir=x")
   mkdirSync(`${home}/.codex/packages`, { recursive: true })
   writeFileSync(`${home}/.codex/packages/blob`, Buffer.alloc(2 * 1024 * 1024))
 
@@ -137,7 +139,8 @@ test("clean: kept rows go only after their own confirm", async () => {
   h.app.press("space")
   let screen = h.screen()
   assert.match(screen, /Remove a kept row\?/)
-  assert.match(screen, /its changes are committed to wip, files git ignores are lost/)
+  assert.match(screen, /its changes are committed to wip/)
+  assert.match(screen, /git ignores these, so they are lost: local\.properties/)
   // the box opens on No, so enter alone backs out
   h.app.press("enter")
   assert.doesNotMatch(h.screen(), /Remove a kept row\?/)

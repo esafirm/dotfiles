@@ -50,9 +50,11 @@ export async function reportClean(options: CleanOptions, apply: boolean) {
     for (const section of store.sections) {
       if (printed.has(section)) continue
       if (section === store.status) break
+      if (store.open.has(section)) continue
       printed.add(section)
       if (progress) process.stderr.write("\r\u001b[K")
-      console.log(renderSection(store, section))
+      const text = renderSection(store, section)
+      if (text !== "") console.log(text)
     }
     if (progress && store.status !== lastStatus) {
       lastStatus = store.status
@@ -66,7 +68,12 @@ export async function reportClean(options: CleanOptions, apply: boolean) {
   await scanClean(store, options)
 
   const wanted = (item: Item) => options.only.length === 0 || options.only.some((text) => item.label.includes(text) || item.detail.includes(text))
-  if (options.kept) store.items.filter((item) => forceable(item) && wanted(item)).forEach((item) => forceItem(item))
+  if (options.kept) {
+    const matching = store.items.filter((item) => forceable(item) && wanted(item))
+    // a worktree takes its build output along, so that row would count twice
+    const trees = matching.filter((item) => item.force?.action.type === "worktree")
+    matching.filter((item) => trees.includes(item) || !trees.some((tree) => tree.detail === item.detail)).forEach((item) => forceItem(item))
+  }
   const safe: Item[] = store.items.filter((item) => item.kind === "del" && wanted(item))
   const total = safe.reduce((sum, item) => sum + item.kb, 0)
   console.log("")
@@ -74,7 +81,7 @@ export async function reportClean(options: CleanOptions, apply: boolean) {
     console.log(paint.bold(options.only.length > 0 ? "no removable row matches --only" : "nothing sweep can reclaim on its own"))
   } else {
     console.log(`${paint.bold(paint.green(fmtKb(total)))} reclaimable in ${safe.length} items${options.only.length > 0 ? " matching --only" : ""}`)
-    if (options.only.length > 0) for (const item of safe) console.log(`  ${fmtKb(item.kb).padStart(6)}  ${item.detail}${item.force ? "  " + paint.dim(item.force.warning) : ""}`)
+    if (options.only.length > 0) for (const item of safe) console.log(`  ${fmtKb(item.kb).padStart(6)}  ${item.detail}${item.force ? "  " + paint.dim(item.force.warning + (item.force.lost ? `, and git ignores these, so they are lost: ${item.force.lost}` : "")) : ""}`)
   }
   if (!options.builds && !options.all) {
     console.log(paint.dim("recent build output is kept, --builds includes it"))

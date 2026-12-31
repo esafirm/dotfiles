@@ -1,5 +1,5 @@
 // Finding linked worktrees anywhere, and saving their work on a branch before they go.
-import { base, exists, isDir, lines, ls, parent, readText, realOr, run } from "./sys.ts"
+import { base, exists, isDir, lines, ls, parent, readText, realOr, run, within } from "./sys.ts"
 
 const SEARCH_DEPTH = 6
 
@@ -55,6 +55,25 @@ export async function saveBlocker(wt: string): Promise<string> {
     if (line.startsWith("?? ") && /\/"?$/.test(line)) return "another git repo is inside"
   }
   return ""
+}
+
+// output a build or a package manager brings back
+const REBUILT = ["build", ".gradle", ".kotlin", ".cxx", "node_modules", "target", ".next", ".nuxt", ".output", ".svelte-kit", ".turbo", "__pycache__", ".DS_Store"]
+
+/** What git ignores in a worktree and no build brings back, like local.properties: no branch keeps it. */
+export async function ignoredFiles(wt: string): Promise<string[]> {
+  const { code, out } = await run("git", ["--no-optional-locks", "-C", wt, "ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory"])
+  if (code !== 0) return ["files git could not list"]
+  const found = out.split("\0").filter((path) => path !== "" && !REBUILT.includes(base(path.replace(/\/$/, ""))))
+  // git names a whole folder when everything in it is ignored, even when that is only build output
+  const dirs = found.filter((path) => path.endsWith("/")).map((path) => `${wt}/${path.slice(0, -1)}`)
+  const skip = REBUILT.flatMap((name, i) => (i === 0 ? ["-name", name] : ["-o", "-name", name]))
+  const holding = new Set<string>()
+  for (let i = 0; i < dirs.length; i += 400) {
+    const files = lines((await run("find", [...dirs.slice(i, i + 400), "(", ...skip, ")", "-prune", "-o", "!", "-type", "d", "-print"])).out)
+    for (const dir of within(dirs, files)) holding.add(dir)
+  }
+  return found.filter((path) => !path.endsWith("/") || holding.has(`${wt}/${path.slice(0, -1)}`))
 }
 
 /** The branch a worktree is on, "" when detached. */

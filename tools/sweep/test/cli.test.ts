@@ -1,7 +1,7 @@
 // The plain output: --dry-run, --apply and option errors, against a fake HOME.
 import assert from "node:assert/strict"
 import { execFileSync, spawnSync } from "node:child_process"
-import { existsSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs"
+import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, rmSync, utimesSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { after, test } from "node:test"
 
@@ -253,10 +253,125 @@ test("worktrees are found anywhere, and forcing one saves its work on a branch",
   assert.ok(!existsSync(far))
   assert.equal(git(repo, "rev-parse", "sweep/far"), farHead)
 
+  // its build output goes along, it is not counted twice
+  writeFileSync(`${repo}/.git/info/exclude`, "build/\n")
+  put(home, "code/clean/build/blob", 11, 1)
+  assert.match(sweep(home, "--dry-run").stdout, /~\/code\/clean build output +kept/)
+  assert.match(sweep(home, "--dry-run", "--kept", "--only", "code/clean").stdout, /11M reclaimable in 1 items/)
+
   // work a commit can't hold is called out before it is lost
   assert.match(sweep(home, "--dry-run", "--kept", "--only", "code/nested").stdout, /lost for good, they can't be committed: another git repo is inside/)
   assert.match(sweep(home, "--dry-run", "--kept", "--only", "code/merging").stdout, /lost for good, they can't be committed: a merge or rebase is in progress/)
   assert.ok(existsSync(`${nested}/inner/x.txt`))
+})
+
+test("apply leaves worktrees that can go unless --worktrees is passed, and names the ignored files", () => {
+  const home = fakeHome()
+  const repo = `${home}/code/app`
+  const wt = `${home}/code/done`
+  mkdirSync(repo, { recursive: true })
+  const date = "2026-01-01T00:00:00Z"
+  const env = { ...process.env, GIT_AUTHOR_DATE: date, GIT_COMMITTER_DATE: date }
+  const git = (dir: string, ...args: string[]) => execFileSync("git", ["-C", dir, "-c", "user.name=t", "-c", "user.email=t@t", ...args], { env, stdio: "ignore" })
+  git(repo, "init", "-q", "-b", "main")
+  writeFileSync(`${repo}/.gitignore`, "local.properties\nbuild/\nnotes/\n")
+  git(repo, "add", ".")
+  git(repo, "commit", "-q", "-m", "init")
+  git(repo, "worktree", "add", "-q", "-b", "done", wt)
+  writeFileSync(`${wt}/local.properties`, "sdk.dir=x")
+  // build output is no loss, even where git names the folder around it
+  mkdirSync(`${wt}/lib/build`, { recursive: true })
+  writeFileSync(`${wt}/lib/build/out`, "x")
+  mkdirSync(`${wt}/notes`)
+  writeFileSync(`${wt}/notes/plan.md`, "x")
+  execFileSync("find", [wt, `${repo}/.git/worktrees`, "-exec", "touch", "-h", "-t", "202601010000", "{}", "+"])
+
+  assert.match(sweep(home, "--dry-run").stdout, /~\/code\/done +kept, clean, untouched 14d, sweep --worktrees/)
+  assert.equal(sweep(home, "--apply").status, 0)
+  assert.ok(existsSync(`${wt}/local.properties`))
+  const dry = sweep(home, "--dry-run", "--worktrees").stdout
+  assert.match(dry, /~\/code\/done +clean, untouched 14d, also removes local\.properties, notes\//)
+  assert.doesNotMatch(dry, /also removes.*lib/)
+  assert.match(sweep(home, "--dry-run", "--kept", "--only", "code/done").stdout, /they are lost: local\.properties, notes\//)
+  assert.equal(sweep(home, "--apply", "--worktrees").status, 0)
+  assert.ok(!existsSync(wt))
+})
+
+test("recent build output is one kept row per project, and forcing it keeps what is not output", () => {
+  const home = fakeHome()
+  const app = "Documents/bandlab/app"
+  for (const path of ["a/build/blob", "b/build/blob", "tracked/build/blob", "login/build/blob", ".gradle/configuration-cache/blob", "a/src/blob"]) put(home, `${app}/${path}`, 11, 1)
+  put(home, `${app}/login/build/telegram.session`, 0, 1)
+  put(home, "Documents/bandlab/plain/x/build/blob", 11, 1)
+  execFileSync("git", ["-C", `${home}/${app}`, "init", "-q"])
+  execFileSync("git", ["-C", `${home}/${app}`, "add", "tracked"])
+
+  const dry = sweep(home, "--dry-run").stdout
+  assert.match(dry, /33M {2}~\/Documents\/bandlab\/app build output +kept, 3 folders used in the last 14d, sweep --builds/)
+  assert.match(dry, /11M {2}~\/Documents\/bandlab\/plain build output +kept, 1 folders/)
+  sweep(home, "--apply")
+  assert.ok(existsSync(`${home}/${app}/a/build/blob`))
+  sweep(home, "--apply", "--kept", "--only", "bandlab/app build output")
+  for (const gone of ["a/build", "b/build", ".gradle/configuration-cache"]) assert.ok(!existsSync(`${home}/${app}/${gone}`), gone)
+  for (const kept of ["a/src/blob", "tracked/build/blob", "login/build/telegram.session", "login/build/blob"]) assert.ok(existsSync(`${home}/${app}/${kept}`), kept)
+  assert.ok(existsSync(`${home}/Documents/bandlab/plain/x/build/blob`))
+})
+
+test("a build folder with a checkout deep inside stays, old or recent, and says why", () => {
+  const home = fakeHome()
+  for (const [name, hours] of [["old", 24 * 60], ["recent", 1]] as const) {
+    put(home, `Documents/oss/${name}/build/blob`, 11, hours)
+    put(home, `Documents/oss/${name}/build/engine/godot/.git/HEAD`, 0, hours)
+  }
+  const dry = sweep(home, "--dry-run").stdout
+  for (const name of ["old", "recent"]) assert.match(dry, new RegExp(`11M {2}~/Documents/oss/${name}/build +kept, holds a git repo, check by hand`))
+  sweep(home, "--apply", "--builds")
+  sweep(home, "--apply", "--kept", "--only", "Documents/oss")
+  for (const name of ["old", "recent"]) assert.ok(existsSync(`${home}/Documents/oss/${name}/build/engine/godot/.git/HEAD`), name)
+})
+
+test("old agent scratch, usage stats, logs and sdk leftovers go, build scans and conversations stay", () => {
+  const home = fakeHome()
+  const old = 24 * 60
+  const agy = ".t3/userdata/providers/antigravity/abc/antigravity-acp"
+  for (const id of ["idle", "talking", "busy", "repo"]) put(home, `${agy}/brain/${id}/scratch/blob`, 11, old)
+  put(home, `${agy}/brain/idle/plan.md`, 0, old)
+  put(home, `${agy}/conversations/idle.db`, 0, old)
+  // the scratch files are old, but the session was used an hour ago
+  put(home, `${agy}/conversations/talking.db-wal`, 0, 1)
+  put(home, `${agy}/brain/busy/plan.md`, 0, 1)
+  put(home, `${agy}/brain/repo/scratch/checkout/.git/HEAD`, 0, old)
+  put(home, ".android/metrics/spool/old.trk", 2, old)
+  put(home, ".android/metrics/spool/new.trk", 2, 1)
+  put(home, "sdk/.temp/PackageOperation01/unzip/blob", 2, old)
+  put(home, "sdk/.temp/PackageOperation02/unzip/blob", 2, 1)
+  put(home, ".gradle/build-scan-data/spool/old.scan", 11, old)
+  put(home, ".gradle/build-scan-data/4.0/lib.jar", 1, old)
+  // the folder is in use, so only the log goes
+  put(home, ".cache/firebase/firebase-debug.log", 11, 1)
+
+  const dry = sweep(home, "--dry-run").stdout
+  assert.match(dry, /11M {2}antigravity scratch files +1 sessions untouched 14d, conversations stay/)
+  assert.match(dry, /antigravity scratch repo +kept, holds a git repo, check by hand/)
+  assert.match(dry, /old build scans +kept, 1 files older than 14d, maybe never uploaded/)
+  // a log some process has open is no use to delete
+  const log = `${home}/.cache/firebase/firebase-debug.log`
+  const fd = openSync(log, "r")
+  try {
+    assert.match(sweep(home, "--dry-run").stdout, /firebase debug log +kept, open in a running process/)
+  } finally {
+    closeSync(fd)
+  }
+  assert.equal(sweep(home, "--apply").status, 0)
+  for (const gone of [`${agy}/brain/idle/scratch`, ".android/metrics/spool/old.trk", "sdk/.temp/PackageOperation01", ".cache/firebase/firebase-debug.log"]) {
+    assert.ok(!existsSync(`${home}/${gone}`), gone)
+  }
+  for (const kept of [`${agy}/brain/idle/plan.md`, `${agy}/conversations/idle.db`, `${agy}/brain/talking/scratch/blob`, `${agy}/brain/busy/scratch/blob`, `${agy}/brain/repo/scratch/blob`, ".android/metrics/spool/new.trk", "sdk/.temp/PackageOperation02/unzip/blob", ".gradle/build-scan-data/spool/old.scan"]) {
+    assert.ok(existsSync(`${home}/${kept}`), kept)
+  }
+  sweep(home, "--apply", "--kept", "--only", "old build scans")
+  assert.ok(!existsSync(`${home}/.gradle/build-scan-data/spool/old.scan`))
+  assert.ok(existsSync(`${home}/.gradle/build-scan-data/4.0/lib.jar`))
 })
 
 test("bad options exit 1 with a hint", () => {

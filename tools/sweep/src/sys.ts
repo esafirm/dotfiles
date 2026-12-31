@@ -192,6 +192,18 @@ export function parent(path: string): string {
   return i <= 0 ? "/" : path.slice(0, i)
 }
 
+/** The dirs that hold, or are, one of the paths. */
+export function within(dirs: readonly string[], paths: readonly string[]): Set<string> {
+  const known = new Set(dirs)
+  const holding = new Set<string>()
+  for (const path of paths) {
+    for (let dir = path; dir.length > 1; dir = parent(dir)) {
+      if (known.has(dir)) holding.add(dir)
+    }
+  }
+  return holding
+}
+
 /** ~/... for paths under HOME. */
 export function tilde(path: string): string {
   for (const home of [HOME, HOME_REAL]) {
@@ -244,10 +256,15 @@ export async function kbMany(paths: readonly string[]): Promise<number> {
   return total
 }
 
-/** Like kb, but splits a huge cache by its grandchildren so du runs 8 wide. */
+/**
+ * Like kb, but splits a huge cache by its children so du runs 8 wide, or by its grandchildren when it has few.
+ * Looking into each of the 200k folders of a Gradle cache here would freeze the screen for half a minute.
+ */
 export async function kbWide(dir: string): Promise<number> {
+  const top = children(dir)
+  if (top.length > 64) return kbMany(top)
   const paths: string[] = []
-  for (const child of children(dir)) {
+  for (const child of top) {
     if (isDir(child)) {
       paths.push(...children(child))
     } else {

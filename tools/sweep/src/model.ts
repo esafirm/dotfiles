@@ -28,6 +28,8 @@ export interface Force {
   action: Action
   /** What is lost, shown in the confirm box. */
   warning: string
+  /** Files that go with it and exist nowhere else, "" when there are none. */
+  lost?: string
   /** The kept reason, restored when the row is unpicked. */
   reason: string
 }
@@ -56,11 +58,13 @@ export interface Store {
   /** What the scan is doing now, "" once it finished. */
   status: string
   scanning: boolean
+  /** Sections that still get rows after the scan moved on. */
+  open: Set<string>
   changed: () => void
 }
 
 export function createStore(changed: () => void): Store {
-  const store: Store = { items: [], sections: [], status: "", scanning: false, changed }
+  const store: Store = { items: [], sections: [], status: "", scanning: false, open: new Set<string>(), changed }
   return store
 }
 
@@ -73,7 +77,7 @@ export interface AddOptions {
   reason: string
   detail: string
   action: Action | null
-  force?: { action: Action; warning: string }
+  force?: { action: Action; warning: string; lost?: string }
   selected?: boolean
 }
 

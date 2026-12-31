@@ -151,6 +151,7 @@ function forceLines(item: Item): [string, StyleInput][] {
     [`kept because: ${item.force?.reason ?? item.reason}`, style.dim],
     [`if it goes, ${item.force?.warning ?? ""}`, style.redBold],
   ]
+  if (item.force?.lost) out.push([`git ignores these, so they are lost: ${item.force.lost}`, style.redBold])
   return out
 }
 
@@ -417,7 +418,7 @@ export function drawChecklist(frame: Frame, list: Checklist, rect: Rect) {
       const pickables = items.filter(pickable)
       const on = pickables.filter((item) => item.selected).length
       const fold = list.collapsed.has(row.section) ? "▸" : "▾"
-      const scanningHere = list.store.scanning && list.store.status === row.section
+      const scanningHere = list.store.scanning && (list.store.status === row.section || list.store.open.has(row.section))
       const parts: [string, StyleInput][] = [[`${fold} ${row.section}`, style.bold]]
       if (scanningHere) parts.push([` ${spinner(frame)}`, style.accent])
       const all = sectionKb(list.store, row.section, false)
