@@ -11,21 +11,16 @@ done
 # Load config from dotfiles secrets if not already in environment
 SECRETS_FILE="${DOTFILES_SECRETS:-$HOME/dotfiles/secrets}"
 if [[ -f "$SECRETS_FILE" ]]; then
-  if [[ -z "${PLAY_STORE_SERVICE_ACCOUNT_KEY_PATH:-}" ]]; then
-    KEY_LINE=$(grep -E '^[[:space:]]*(export[[:space:]]+)?PLAY_STORE_SERVICE_ACCOUNT_KEY_PATH=' "$SECRETS_FILE" | tail -n 1 || true)
-    if [[ -n "$KEY_LINE" ]]; then
-      eval "$KEY_LINE"
+  for name in PLAY_STORE_SERVICE_ACCOUNT_KEY_PATH PLAY_STORE_DEFAULT_TRACK PLAY_STORE_DEFAULT_PACKAGE; do
+    if [[ -z "${!name:-}" ]]; then
+      LINE=$(grep -E "^[[:space:]]*(export[[:space:]]+)?$name=" "$SECRETS_FILE" | tail -n 1 || true)
+      [[ -z "$LINE" ]] || eval "$LINE"
+      export "$name"
     fi
-  fi
-  if [[ -z "${PLAY_STORE_DEFAULT_TRACK:-}" ]]; then
-    TRACK_LINE=$(grep -E '^[[:space:]]*(export[[:space:]]+)?PLAY_STORE_DEFAULT_TRACK=' "$SECRETS_FILE" | tail -n 1 || true)
-    if [[ -n "$TRACK_LINE" ]]; then
-      eval "$TRACK_LINE"
-    fi
-  fi
+  done
 fi
 
-# Locate Play Store MCP server binary
+# Locate the program. "cli" as first argument runs one command, no arguments start an MCP server.
 BINARY_PATH="${PLAY_STORE_MCP_PATH:-}"
 if [[ -z "$BINARY_PATH" ]]; then
   if [[ -x "$HOME/dotfiles/.bin/play-store-mcp" ]]; then
@@ -36,8 +31,8 @@ if [[ -z "$BINARY_PATH" ]]; then
 fi
 
 if [[ -z "$BINARY_PATH" || ! -x "$BINARY_PATH" ]]; then
-  echo "Error: Play Store MCP binary not found or not executable at: ${BINARY_PATH:-<unset>}" >&2
-  echo "Build it with: cd ~/Documents/OSS/play-store-mcp-go && make build && cp bin/play-store-mcp ~/dotfiles/.bin/" >&2
+  echo "Error: Play Store program not found or not executable at: ${BINARY_PATH:-<unset>}" >&2
+  echo "Install it with: ~/dotfiles/setup.sh --only tools" >&2
   exit 1
 fi
 

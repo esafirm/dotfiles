@@ -24,6 +24,14 @@ else
     printf 'Skip vein: sign in with `gh auth login`, then rerun ./setup.sh --only tools.\n'
 fi
 
+# play-store-mcp is what `vein playstore` runs, through bin/play-store-mcp.
+if command -v go >/dev/null 2>&1; then
+    setup_run env GOBIN="$SETUP_ROOT/.bin" go install github.com/esafirm/play-store-mcp-go/cmd/play-store-mcp@latest ||
+        printf 'Could not install play-store-mcp, going on without it.\n' >&2
+else
+    printf 'Skip play-store-mcp: it needs Go.\n'
+fi
+
 # sweep is TypeScript compiled to one native binary by scriptc, installed to
 # ~/.local/bin/sweep. Building needs Node 24 or later and clang.
 SWEEP="$SETUP_ROOT/tools/sweep"

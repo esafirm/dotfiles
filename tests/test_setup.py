@@ -253,9 +253,9 @@ PY
         for config, keep in ((personal, "personal config"), (work, "work config")):
             self.assertEqual(json.loads(self.backup_for(config).read_text())["keep"], keep)
             self.assertEqual(json.loads(config.read_text())["keep"], keep)
-            self.assertEqual(len(json.loads(config.read_text())["mcpServers"]), 5)
+            self.assertEqual(len(json.loads(config.read_text())["mcpServers"]), 4)
         self.assertEqual(list(other.iterdir()), [])
-        self.assertEqual(self.calls().count("claude mcp add-json"), 10)
+        self.assertEqual(self.calls().count("claude mcp add-json"), 8)
 
     def test_theme_is_optional_and_rerunnable_without_editing_zshrc(self):
         output = self.run_setup("--only", "theme", "--yes")
@@ -444,7 +444,7 @@ esac
     def test_absent_mcp_removals_are_quiet(self):
         output = self.run_setup("--only", "links", "--yes")
         self.assertNotIn("No MCP server named", output)
-        self.assertEqual(self.calls().count("claude mcp add-json"), 5)
+        self.assertEqual(self.calls().count("claude mcp add-json"), 4)
 
     @unittest.skipUnless(shutil.which("jq"), "jq is needed to merge agy settings")
     def test_t3_agy_acp_settings_get_shared_permissions_and_keep_login(self):
@@ -504,6 +504,14 @@ esac
         self.assertEqual(config["mcpServers"]["slack"]["url"], "https://mcp.slack.com/mcp")
         self.assertEqual(config["mcpServers"]["personal"]["command"], "personal-mcp")
 
+    @unittest.skipUnless(shutil.which("jq"), "jq is needed to recognise the old entry")
+    def test_old_play_store_mcp_is_removed_unless_it_is_not_ours(self):
+        path = self.home / ".claude.json"
+        for command, kept in (("play-store-mcp", False), ("my-own-server", True)):
+            path.write_text(json.dumps({"mcpServers": {"play-store": {"type": "stdio", "command": command}}}))
+            self.run_setup("--only", "links", "--yes")
+            self.assertEqual("play-store" in json.loads(path.read_text())["mcpServers"], kept)
+
     def test_without_jq_refreshes_mcp_with_one_backup(self):
         # A non-working jq exercises the same fallback as a missing optional parser.
         jq = self.bin / "jq"
@@ -514,7 +522,7 @@ esac
         config.write_text('{"keep":"my runtime state"}\n')
         self.run_setup("--only", "links", "--yes")
         self.assertEqual(self.backup_for(config).read_text(), '{"keep":"my runtime state"}\n')
-        self.assertEqual(self.calls().count("claude mcp add-json"), 5)
+        self.assertEqual(self.calls().count("claude mcp add-json"), 4)
 
     def test_invalid_options_and_help_do_not_write(self):
         for args in (("--unknown",), ("--only",), ("--only", "invalid")):

@@ -1,10 +1,10 @@
 # Tools that `vein` offers to agents. This repo is public, so work-only tools go in another
 # file in ~/.config/vein, which is not tracked.
 #
-# safe      leading arguments of calls that only read. Everything else needs `vein call --yes`.
+# safe      leading arguments of calls that only read. Everything else needs `vein --yes`.
 #           "*" means every call.
 # secrets   variables filled in from ~/dotfiles/secrets when they are not already set.
-# examples  shown after `vein call`, so start with the tool's name.
+# examples  shown after `vein`, so start with the tool's name.
 
 [[tool]]
 name = "acli"
@@ -135,3 +135,29 @@ examples = [
     "telegram file out.mp4 'Caption'",
 ]
 notes = "The chat can be a group, so others may read what you send. If a send fails with no answer, ask the user to look in the chat before retrying. 50 MB per file at most."
+
+[[tool]]
+name = "playstore"
+description = "Google Play: releases, ANRs and crashes, Android Vitals, user reviews and replies, staged rollouts, upload and promote releases, store listing, testers, subscriptions"
+command = ["play-store-mcp", "cli"]
+secrets = ["PLAY_STORE_SERVICE_ACCOUNT_KEY_PATH"]
+safe = [
+    "help",
+    "releases",
+    "anrs",
+    "list-reviews",
+    "get-vitals-metrics",
+    "search-error-issues",
+    "list-subscriptions",
+    "list-one-time-products",
+    "list-apps",
+]
+examples = [
+    "playstore anrs --limit 10 --actionable",
+    "playstore anrs --by-users --sample",
+    "playstore releases",
+    "playstore list-reviews --max-stars 2",
+    "playstore get-vitals-metrics --metric-set crashRate --days 7",
+    "playstore help",
+]
+notes = "`help` lists every command, `help <command>` its options. Without --app, commands that only read use the user's own app. Google allows few `releases` calls, one per track, so don't repeat them and add `--track production` when one is enough. `list-tracks` (rollout percentages), `get-testers`, `get-store-listings` and `list-listing-images` only read, but need --yes because they can cancel a release that CI is uploading at that moment. Everything else reaches real users: tell the user the app, track, version and rollout before asking, and try `--validate-only` first where it exists."

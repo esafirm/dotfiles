@@ -17,9 +17,6 @@
         "/tmp"
       ]
     },
-    "play-store": {
-      "command": "play-store-mcp"
-    },
     "slack": {
       "type": "http",
       "url": "https://mcp.slack.com/mcp"

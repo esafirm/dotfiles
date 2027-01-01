@@ -222,9 +222,9 @@ Currently, we still need to manually setup this because we haven't found a way t
 
 ## vein, the tool router
 
-`vein` lets agents find and run personal CLIs (`vein search`, `vein get`, `vein call`). It fills in
+`vein` lets agents find and run personal CLIs (`vein search`, `vein get jenkins`, `vein jenkins ...`). It fills in
 the credentials a tool needs from `secrets`, and refuses any call that is not listed as safe unless
-it gets `--yes`. That is a reminder to ask, not a lock.
+it gets `--yes` before the tool's name. That is a reminder to ask, not a lock.
 
 - Program: its own private repo, `esafirm/vein`. `./setup.sh --only tools` installs or updates it,
   after `gh auth login`, and asks once for the key to the encrypted `personal` secrets.

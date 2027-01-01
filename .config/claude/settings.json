@@ -49,7 +49,6 @@
       "Bash(adb shell screencap:*)",
       "Bash(adb logcat:*)",
       "Bash(ai-trash:*)",
-      "mcp__play-store",
       "mcp__android-studio",
       "Bash(gh auth status:*)",
       "Bash(gh gist list:*)",
@@ -80,10 +79,6 @@
       "mcp__android-studio__create_new_file",
       "mcp__android-studio__execute_terminal_command",
       "mcp__android-studio__replace_text_in_file"
-    ],
-    "ask": [
-      "mcp__play-store__deploy_app",
-      "mcp__play-store__promote_release"
     ]
   },
   "model": "sonnet",

@@ -246,9 +246,29 @@ shared_mcp() {
   fi
 }
 
+# Removes an entry that earlier setups added, unless it now runs something else.
+drop_mcp() {
+  local name="$1" program="$2" profile config
+  for profile in "${claude_profiles[@]}"; do
+    config="$HOME/.claude.json"
+    [[ "$profile" == personal ]] || config="$HOME/.claude-work/.claude.json"
+    if command -v claude >/dev/null 2>&1 &&
+      jq -e --arg name "$name" --arg program "$program" '.mcpServers[$name].command == $program' "$config" >/dev/null 2>&1; then
+      mcp_backup_once "$config"
+      setup_run claude_in "$profile" mcp remove -s user "$name"
+    fi
+  done
+  if command -v codex >/dev/null 2>&1 &&
+    codex mcp get "$name" --json 2>/dev/null | jq -e --arg program "$program" '.transport.command == $program' >/dev/null 2>&1; then
+    mcp_backup_once "$codex_home/config.toml"
+    setup_run codex mcp remove "$name"
+  fi
+}
+
+# Replaced by `vein playstore`.
+drop_mcp play-store play-store-mcp
 shared_mcp android-studio '{"type":"http","url":"http://127.0.0.1:64342/stream"}' '{"disabled_tools":["apply_patch","create_new_file","execute_terminal_command","replace_text_in_file"]}'
 shared_mcp firebase '{"type":"stdio","command":"firebase-mcp","args":["--only","crashlytics","--dir","/tmp"]}' '{"startup_timeout_sec":60}'
-shared_mcp play-store '{"type":"stdio","command":"play-store-mcp"}'
 shared_mcp slack '{"type":"http","url":"https://mcp.slack.com/mcp"}'
 shared_mcp atlassian '{"type":"http","url":"https://mcp.atlassian.com/v2/mcp"}'
 
